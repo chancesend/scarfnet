@@ -62,7 +62,7 @@ public:
 
 private:
     // ESP-NOW recv callback — runs on the WiFi task; enqueues to ring buffer.
-    static void espNowRecvCb(const uint8_t* mac, const uint8_t* data, int len);
+    static void espNowRecvCb(const esp_now_recv_info_t* info, const uint8_t* data, int len);
     // Processes one received packet on the loop task.
     void handleReceived(const uint8_t* mac, const uint8_t* data, int len);
     // Feed a peer's timestamp to the clock estimate, with logging.

@@ -5,8 +5,11 @@
 #include "node_flash.h"
 #include "tap_tempo.h"
 
+#include <functional>
 #include <stdint.h>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Scarfnet
 {

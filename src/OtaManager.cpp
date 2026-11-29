@@ -468,7 +468,7 @@ bool OtaManager::downloadAndFlash(const String& base, size_t firmwareSize, const
 
     // Manual chunk loop so the LED pulse can speed up with progress.
     WiFiClient* stream = http.getStreamPtr();
-    stream->setTimeout(kOtaStreamReadTimeoutMs / 1000);  // WiFiClient takes seconds
+    stream->setTimeout(kOtaStreamReadTimeoutMs);
 
     size_t   downloaded = 0;
     uint32_t lastToggle = millis();

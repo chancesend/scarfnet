@@ -88,13 +88,13 @@ void Mesh::update() {
 
 // ─── ESP-NOW callback (WiFi task) ───────────────────────────────────────────
 
-/*static*/ void Mesh::espNowRecvCb(const uint8_t* mac, const uint8_t* data, int len) {
+/*static*/ void Mesh::espNowRecvCb(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
     Mesh* self = gMeshInstance;
     if (!self) return;
 
     int copyLen = len < HeartbeatFramer::kMaxWireLen ? len : HeartbeatFramer::kMaxWireLen;
     self->_rxQueue.push([&](RxEntry& slot) {
-        memcpy(slot.mac,  mac,  6);
+        memcpy(slot.mac,  info->src_addr, 6);
         memcpy(slot.data, data, copyLen);
         slot.len = copyLen;
     });

@@ -6,7 +6,7 @@
 // ── Scarf firmware version ───────────────────────────────────────────────────
 // Single source of truth for the firmware version. Increment before each OTA
 // flash. Stamped into heartbeat packets and the OTA SSID. 115 = v1.15.
-const uint16_t kScarfVersion              = 116;
+const uint16_t kScarfVersion              = 200;
 
 // ── Logging ──────────────────────────────────────────────────────────────────
 // Per-heartbeat send/receive/clock lines. Serial output blocks the loop once
