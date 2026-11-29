@@ -63,8 +63,14 @@ public:
 private:
     // ESP-NOW recv callback — runs on the WiFi task; enqueues to ring buffer.
     static void espNowRecvCb(const esp_now_recv_info_t* info, const uint8_t* data, int len);
+    // Radio metadata for one received packet.
+    struct RxSignal {
+        int8_t  rssiDbm;
+        int8_t  noiseFloorDbm;
+        uint8_t channel;
+    };
     // Processes one received packet on the loop task.
-    void handleReceived(const uint8_t* mac, const uint8_t* data, int len);
+    void handleReceived(const uint8_t* mac, const uint8_t* data, int len, const RxSignal& signal);
     // Feed a peer's timestamp to the clock estimate, with logging.
     void updateClock(TimeMs pktCurrentTimeMs);
 
@@ -86,9 +92,10 @@ private:
         void unlock() { portEXIT_CRITICAL(&mux); }
     };
     struct RxEntry {
-        uint8_t mac[6];
-        uint8_t data[HeartbeatFramer::kMaxWireLen];
-        int     len;
+        uint8_t  mac[6];
+        uint8_t  data[HeartbeatFramer::kMaxWireLen];
+        int      len;
+        RxSignal signal;
     };
     static constexpr size_t kRxQueueSize = 16;
     RxQueue<RxEntry, kRxQueueSize, PortMuxLock> _rxQueue;

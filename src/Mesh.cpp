@@ -72,7 +72,7 @@ void Mesh::begin() {
 void Mesh::update() {
     RxEntry entry;
     while (_rxQueue.pop(entry))
-        handleReceived(entry.mac, entry.data, entry.len);
+        handleReceived(entry.mac, entry.data, entry.len, entry.signal);
 
     // Drops are counted in espNowRecvCb and logged here: Serial is unsafe
     // inside its critical section.
@@ -97,18 +97,24 @@ void Mesh::update() {
         memcpy(slot.mac,  info->src_addr, 6);
         memcpy(slot.data, data, copyLen);
         slot.len = copyLen;
+        slot.signal = {(int8_t)info->rx_ctrl->rssi, (int8_t)info->rx_ctrl->noise_floor,
+                       (uint8_t)info->rx_ctrl->channel};
     });
 }
 
 // ─── Receive (loop task) ────────────────────────────────────────────────────
 
-void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len) {
+void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len, const RxSignal& signal) {
     HeartbeatPacket pkt = {};
     if (!HeartbeatFramer::decode(data, len, pkt)) {
         if (kVerboseLogging)
             Scarfnet::log("[MESH][RCV] invalid packet (%d bytes) — ignoring", len);
         return;
     }
+
+    Scarfnet::log("[MESH][RX] node=%u rssi=%d nf=%d ch=%u net=%u ver=%u pattern=%s ci=%u ti=%u beat=%u",
+                  macToNodeId(mac), signal.rssiDbm, signal.noiseFloorDbm, signal.channel,
+                  pkt.scarfNetId, pkt.version, pkt.pattern, pkt.changeIndex, pkt.tempoIndex, pkt.beatIntervalMs);
 
     if (pkt.scarfNetId != _scarfNetId) {
         if (kVerboseLogging)

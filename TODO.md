@@ -1,6 +1,7 @@
 # TODO
 
-- [ ] Upgrade to recent version of ESP-IDF and Arduino frameworks
+- [x] Upgrade to recent version of ESP-IDF and Arduino frameworks
+- [ ] Fix tap-tempo sync issues
 
 ## Pattern enhancements
 - [ ] Add a couple of modes that attempt to do "swarming" logic by taking into account time-of-arrival delays between scarves, so that the LED patterns are not all the same (they are either offset in time, or do slightly different patterns for interesting visual effects)
@@ -8,7 +9,7 @@
     - [ ] Can we make all the scarves extensions of the same pattern?
 
 - [ ] RSSI per peer: copy `info->rx_ctrl` (RSSI, noise floor, channel) from the ESP-NOW recv callback into the rx queue entry
-    - [ ] Log RSSI, noise floor, and channel per received packet
+    - [x] Log RSSI, noise floor, and channel per received packet
     - [ ] Proximity glow test pattern (not in the regular rotation): brighten/shift hue as peers get closer, with EMA smoothing and hysteresis on coarse RSSI buckets
     - [ ] Probably needs a faster beacon (0.5–1 s) while the pattern is active; 5 s heartbeats are too slow to feel responsive
 
@@ -19,7 +20,7 @@
 
 ## Physical upgrades
 - [ ] Overall LED brightness effected by flashes due to current limiting - can this be fixed with a capacitor?
-- [ ] Let's just solder and heat-shrink the connector to the LED strip 
+- [x] Let's just solder and heat-shrink the connector to the LED strip 
 
 ## Investigations
 
@@ -27,7 +28,9 @@
 - [ ] Figure out if there's a better way to form the network ad-hoc via button presses
 
 ## Tools
-- [ ] Network visualizer on the Mac (Python script, local HTML server, or similar) that connects to a USB-attached scarf and shows the mesh: peers, heartbeats and pattern changes as they happen, events (joins/leaves, presses, OTA), and per-peer RSSI/noise floor over time
+- [x] Network visualizer on the Mac (Python script, local HTML server, or similar) that connects to a USB-attached scarf and shows the mesh: peers, heartbeats and pattern changes as they happen, events (joins/leaves, presses, OTA), and per-peer RSSI/noise floor over time
+    - [x] First version: `tools/meshviz.py` (live serial, `--replay`, `--demo`)
+    - [x] Test live against a v200 scarf
 
 ## LedFx integration (bridge node)
 - [ ] Bridge node: a separate ESP32 that LedFx drives as one DDP device (16 scarves × 25 px = 400 px, or one segment per scarf), relaying frames to the scarves over ESP-NOW
@@ -44,5 +47,4 @@
 
 # Actual testing up at Burning Man
 ## Bugs found
-- [ ] Can get into a state where 1 scarf isn't updating any of the others on button push, but is changing its own pattern (so we know it isn't crashed). This is fixed on reset of that scarf
 

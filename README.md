@@ -140,9 +140,19 @@ Tests live in `test/test_scarfnet/`, one subdirectory per component. `test_main.
 
 ## Monitoring
 
-Serial runs at 115200 baud. Per-heartbeat lines (`[SND]`, `[MESH][RCV ...]`, `[SYNC] offset=`) are off by default, because serial output blocks the loop once the UART buffer fills; set `kVerboseLogging` in `config.h` to see them. Always logged: joins and leaves, pattern accepts, `STUCK?` rejections, unknown patterns, clock jumps, rx-queue drops and OTA activity.
+Serial runs at 115200 baud. Serial output blocks the loop once the UART buffer fills, so the detailed per-heartbeat lines (`[SND]`, `[MESH][RCV ...]`, `[SYNC] offset=`) are off by default; set `kVerboseLogging` in `config.h` to see them. Always logged: one compact `[MESH][RX]` line per received heartbeat (sender, RSSI, noise floor, channel, version, pattern, change and tempo index — a few lines per second even with 16 scarves), joins and leaves, pattern accepts, `STUCK?` rejections, unknown patterns, clock jumps, rx-queue drops and OTA activity.
 
 To see which firmware the whole fleet runs, reboot a USB-connected scarf and read the join lines: each peer logs `[MESH] node <id> joined ver=<version>` as it is first heard.
+
+### Mesh visualizer
+
+```bash
+tools/meshviz.py              # live, from the USB-connected scarf (close the serial monitor first)
+tools/meshviz.py --demo       # synthetic mesh, no scarf needed
+tools/meshviz.py --replay logs/meshviz-<date>.log --speed 4
+```
+
+Opens a local page showing what the attached scarf hears: peers placed by signal strength, a peer table (pattern, change index, RSSI, noise floor; values that disagree with ours are highlighted), RSSI over time, an event timeline and the raw log. It works offline, opens the port without resetting the scarf, and saves each live session to `logs/` for replay. It can only show the attached scarf's own links, not links between other scarves.
 
 ## Architecture
 

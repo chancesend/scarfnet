@@ -6,3 +6,4 @@ tools/sim/build
 .vscode/
 login.h
 tools/sim/scarfnet-sim
+__pycache__/
