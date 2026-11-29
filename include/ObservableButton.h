@@ -67,16 +67,22 @@ public:
     // Adds the polling task to the scheduler. Must be called once during setup.
     void setup();
 
+    // Local time (millis) the latest press began; valid from its eDown on.
+    uint32_t lastDownMs() const { return _lastDownMs; }
+
 private:
     void checkButtonEvent();
 
     PollFn             _pollFn;
     ButtonStateMachine _sm;
     Task               _taskCheckButtonEvent;
+    uint32_t           _lastDownMs = 0;
 
 #if SCARFNET_EMBEDDED
     uint8_t         _buttonPin;
     ButtonDebouncer _debouncer {kButtonDebounceMs, kLongPressMs, kExtraLongPressMs};
+    uint32_t        _prevPollMs = 0;
+    ButtonReading   pollHardware();
 #endif
 
     using MyObserverList = std::vector<EventCallback_t>;

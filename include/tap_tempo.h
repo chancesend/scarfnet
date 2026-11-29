@@ -8,6 +8,7 @@
 //
 // On receiving scarves:
 //   setFromPacket(...)       — adopt a peer's tempo (TempoSync decides when)
+//   realignTo(...)           — nudge the beat toward a same-tempo heartbeat
 //
 // Any scarf:
 //   beatIntervalMs()         — beat period in ms; 0 = not active
@@ -40,9 +41,11 @@ struct TapTempo {
                 _sampleHead = (_sampleHead + 1) % kSmoothing;
                 if (_sampleCount < kSmoothing) _sampleCount++;
 
+                // Whole ms: the interval is sent rounded, and the tapper
+                // must run the exact interval its followers run.
                 float sum = 0.0f;
                 for (int i = 0; i < _sampleCount; i++) sum += _samples[i];
-                _intervalMs = sum / (float)_sampleCount;
+                _intervalMs = std::round(sum / (float)_sampleCount);
 
                 _active     = true;
                 _lastBeatMs = now;
@@ -79,6 +82,25 @@ struct TapTempo {
         _sampleHead  = 0;
     }
 
+    // Move the beat a fraction of the way toward a peer's, which reported
+    // `pktBeatPhaseMs` into the beat at its mesh time `pktCurrentTimeMs`.
+    // Takes the short way round the beat; returns the shift applied (ms,
+    // positive = our beat moved later).
+    TimeDiffMs realignTo(TimeMs pktCurrentTimeMs, uint16_t pktBeatPhaseMs,
+                         float gain, TimeDiffMs maxStepMs) {
+        if (!_active || _intervalMs <= 0.0f) return 0;
+        const int32_t interval   = (int32_t)_intervalMs;
+        const TimeMs  peerAnchor = pktCurrentTimeMs - pktBeatPhaseMs;
+        int32_t error = timeDiff(peerAnchor, _lastBeatMs) % interval;  // (-interval, interval)
+        if (error >  interval / 2) error -= interval;
+        if (error < -interval / 2) error += interval;
+        int32_t shift = (int32_t)std::lround(error * gain);
+        if (shift >  maxStepMs) shift =  maxStepMs;
+        if (shift < -maxStepMs) shift = -maxStepMs;
+        _lastBeatMs = timeAdd(_lastBeatMs, shift);
+        return shift;
+    }
+
     void reset() {
         _active      = false;
         _hasTapped   = false;
@@ -97,14 +119,15 @@ struct TapTempo {
     // Milliseconds elapsed since the last beat at time `now`. 0 = on the beat.
     uint16_t beatPhaseMs(TimeMs now) const {
         if (!_active || _intervalMs == 0.0f) return 0;
-        uint32_t elapsed = (now >= _lastBeatMs) ? (now - _lastBeatMs) : 0;
-        return (uint16_t)std::fmod((float)elapsed, _intervalMs);
+        const int32_t interval = (int32_t)_intervalMs;
+        int32_t phase = timeDiff(now, _lastBeatMs) % interval;
+        return (uint16_t)(phase < 0 ? phase + interval : phase);
     }
 
     uint16_t beatNumber(TimeMs now) const {
         if (!_active || _intervalMs == 0.0f) return 0;
-        uint32_t elapsed = (now >= _lastBeatMs) ? (now - _lastBeatMs) : 0;
-        return (uint16_t)(elapsed / (uint32_t)_intervalMs);
+        TimeDiffMs elapsed = timeDiff(now, _lastBeatMs);
+        return elapsed > 0 ? (uint16_t)(elapsed / (int32_t)_intervalMs) : 0;
     }
 
     // Snapshot of beat state at `now`, ready to pass to a pattern render function.

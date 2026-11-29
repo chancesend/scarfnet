@@ -26,7 +26,7 @@ static constexpr uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
 }
 
 Mesh::TimeMs Mesh::timeMs() const {
-    return _clock.timeMs(millis());
+    return timeMsAt(millis());
 }
 
 // ─── Lifecycle ──────────────────────────────────────────────────────────────

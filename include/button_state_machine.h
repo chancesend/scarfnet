@@ -25,6 +25,7 @@ struct ButtonReading {
     bool heldPastLong      = false;
     bool heldPastExtraLong = false;
     bool wasJustReleased   = false;
+    uint32_t pressedAtMs   = 0;  // local time the press began; set with wasJustPressed
 
     ButtonReading() = default;
     ButtonReading(bool pressed, bool longHeld, bool extraLongHeld, bool released)

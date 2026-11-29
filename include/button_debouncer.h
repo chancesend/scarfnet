@@ -33,12 +33,14 @@ public:
             changed     = true;
         }
         uint32_t heldMs = _pressed ? nowMs - _lastChange : 0;
-        return ButtonReading{
+        ButtonReading reading{
             _pressed && changed,
             _pressed && heldMs >= _longPressMs,
             _pressed && heldMs >= _extraLongPressMs,
             !_pressed && changed,
         };
+        if (reading.wasJustPressed) reading.pressedAtMs = nowMs;
+        return reading;
     }
 
 private:

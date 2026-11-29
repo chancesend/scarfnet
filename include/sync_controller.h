@@ -39,7 +39,7 @@ public:
 
         Received r {};
         r.tempo = _tempo.receive(pkt.tempoIndex, pkt.beatIntervalMs, pkt.currentTimeMs, pkt.beatPhaseMs);
-        r.rebroadcast = r.tempo != TempoSync::Result::Ignored;
+        r.rebroadcast = r.tempo == TempoSync::Result::Adopted || r.tempo == TempoSync::Result::TakenOver;
 
         r.decision = classifyUpdate(pkt, _sync, currentPattern);
         if (r.decision != UpdateDecision::Accept)

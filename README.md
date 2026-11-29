@@ -178,9 +178,11 @@ If a peer names a pattern this firmware doesn't have, the built-in LED flashes r
 
 Tempo travels in the heartbeat as a beat interval and phase, versioned by its own `tempoIndex` so only newer tempo state is adopted. Only one scarf taps at a time: a scarf in tap mode that hears a newer tempo has been taken over and leaves tap mode.
 
+The interval is whole milliseconds everywhere, so every scarf runs exactly the tapper's tempo. Followers also nudge their beat a little toward each same-tempo heartbeat (`kBeatRealignGain`), so clock-sync adjustments can't let them drift off the beat; the tapper is the reference and never moves.
+
 ### ObservableButton (`include/ObservableButton.h`, `src/ObservableButton.cpp`)
 
-Polls the button on a `TaskScheduler` task, debounces it (`button_debouncer.h`), classifies presses (`button_state_machine.h`) into `eDown`, `ePress`, `eLongPress` and `eExtraLongPress`, and notifies observers.
+Polls the button on a `TaskScheduler` task, debounces it (`button_debouncer.h`), classifies presses (`button_state_machine.h`) into `eDown`, `ePress`, `eLongPress` and `eExtraLongPress`, and notifies observers. A pin interrupt timestamps the press edge (`press_timing.h`, `lastDownMs()`), so tap tempo is accurate to about a millisecond instead of the 50 ms poll interval; the poll still decides whether a press happened, since GPIO39 can see spurious interrupts while Wi-Fi is active.
 
 ### PatternManager (`include/PatternManager.h`, `src/PatternManager.cpp`)
 

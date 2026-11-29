@@ -91,6 +91,12 @@ void Scarf::onReceived(const HeartbeatPacket& pkt)
             Scarfnet::log("[SCARF][TEMPO] adopting ti=%u interval=%u from node %u",
                           pkt.tempoIndex, pkt.beatIntervalMs, pkt.id);
             break;
+        case TempoSync::Result::Realigned: {
+            TimeDiffMs shift = _sync.tempo().lastRealignMs;
+            if (kVerboseLogging || shift >= kBeatRealignLogMs || shift <= -kBeatRealignLogMs)
+                Scarfnet::log("[SCARF][TEMPO] realigned beat %+dms toward node %u", (int)shift, pkt.id);
+            break;
+        }
     }
 
     switch (r.decision) {
@@ -206,10 +212,12 @@ void Scarf::processEvent(const ObservableButton::Event& event)
         case ObservableButton::Event::eDown:
         {
             if (_sync.tempo().tapMode) {
-                _sync.tap(_mesh->timeMs());
+                const uint32_t downMs = _nextPatternButton.lastDownMs();
+                _sync.tap(_mesh->timeMsAt(downMs));
                 const TempoSync& t = _sync.tempo();
-                Scarfnet::log("eDown (tap-tempo) interval=%ums active=%d ti=%u",
-                    t.tempo.beatIntervalMs(), (int)t.tempo.isActive(), t.index);
+                Scarfnet::log("eDown (tap-tempo) interval=%ums active=%d ti=%u early=%ums",
+                    t.tempo.beatIntervalMs(), (int)t.tempo.isActive(), t.index,
+                    (unsigned)(millis() - downMs));
                 _taskSendMessage.forceNextIteration();
             }
             break;

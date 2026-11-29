@@ -3,6 +3,7 @@
 #include "beat_info/test_beat_info.h"
 #include "builtin_led/test_builtin_led.h"
 #include "button_debouncer/test_button_debouncer.h"
+#include "press_timing/test_press_timing.h"
 #include "clock_sync/test_clock_sync.h"
 #include "heartbeat_framer/test_heartbeat_framer.h"
 #include "node_tracker/test_node_tracker.h"
@@ -28,6 +29,7 @@ int main( int argc, char **argv) {
     beat_info_tests();
     builtin_led_tests();
     button_debouncer_tests();
+    press_timing_tests();
     clock_sync_tests();
     heartbeat_framer_tests();
     node_tracker_tests();

@@ -61,14 +61,24 @@ struct TempoSync
         if (tempo.isActive()) ++index;
     }
 
-    enum class Result { Ignored, Adopted, TakenOver };
+    enum class Result { Ignored, Adopted, TakenOver, Realigned };
+    TimeDiffMs lastRealignMs {0};  // shift applied by the latest Realigned result
 
     // Apply a peer heartbeat's tempo fields.
     Result receive(uint16_t pktIndex, uint16_t pktIntervalMs,
                    TimeMs pktCurrentTimeMs, uint16_t pktBeatPhaseMs)
     {
-        if (!isNewerTempo(pktIndex, pktIntervalMs, index, tempo.beatIntervalMs()))
+        if (!isNewerTempo(pktIndex, pktIntervalMs, index, tempo.beatIntervalMs())) {
+            // Same tempo from a peer: drift toward its beat. The tapper is the
+            // reference and stays put.
+            if (pktIndex == index && pktIntervalMs != 0 && pktIntervalMs == tempo.beatIntervalMs() &&
+                tempo.isActive() && !tapMode) {
+                lastRealignMs = tempo.realignTo(pktCurrentTimeMs, pktBeatPhaseMs,
+                                                kBeatRealignGain, kBeatRealignMaxStepMs);
+                return Result::Realigned;
+            }
             return Result::Ignored;
+        }
 
         index = pktIndex;
         if (pktIntervalMs != 0) tempo.setFromPacket(pktIntervalMs, pktCurrentTimeMs, pktBeatPhaseMs);

@@ -136,6 +136,20 @@ void test_sync_controller_newer_tempo_rebroadcasts()
     TEST_ASSERT_TRUE(r.rebroadcast);
 }
 
+void test_sync_controller_beat_realign_does_not_rebroadcast()
+{
+    // Every same-tempo heartbeat realigns the beat; relaying each one would
+    // flood the mesh.
+    TestScarf tapper(1), listener(2);
+    tapper.sync.toggleTapMode();
+    tapper.sync.tap(1000);
+    tapper.sync.tap(1500);
+    listener.hear(tapper.heartbeat(1600));
+    auto r = listener.hear(tapper.heartbeat(6600));
+    TEST_ASSERT_TRUE(r.tempo == TempoSync::Result::Realigned);
+    TEST_ASSERT_FALSE(r.rebroadcast);
+}
+
 void test_sync_controller_local_press_claims_next_index()
 {
     TestScarf a(42);
@@ -284,6 +298,7 @@ void sync_controller_tests()
     RUN_TEST(test_sync_controller_flags_differing_older_state);
     RUN_TEST(test_sync_controller_notes_newer_firmware);
     RUN_TEST(test_sync_controller_newer_tempo_rebroadcasts);
+    RUN_TEST(test_sync_controller_beat_realign_does_not_rebroadcast);
     RUN_TEST(test_sync_controller_local_press_claims_next_index);
     RUN_TEST(test_sync_network_converges_under_heavy_loss);
     RUN_TEST(test_sync_network_simultaneous_presses_resolve_identically);

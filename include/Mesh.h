@@ -46,6 +46,8 @@ public:
 
     // Network clock, converged across the fleet from heartbeat timestamps.
     TimeMs timeMs()    const;
+    // Mesh time corresponding to an earlier local millis() reading.
+    TimeMs timeMsAt(TimeMs localMs) const { return _clock.timeMs(localMs); }
 
     // Number of peer nodes currently tracked (excludes self).
     size_t nodeCount() const { return _tracker.count(); }

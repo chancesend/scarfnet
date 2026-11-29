@@ -65,6 +65,14 @@ const float    kTapMinBpm                 = 30.0f;
 const float    kTapMaxBpm                 = 300.0f;
 // A longer gap between taps starts a new tap sequence.
 const uint32_t kTapMaxGapMs               = 3000;
+// Followers nudge their beat toward each same-tempo heartbeat by this fraction
+// of the phase error, at most kBeatRealignMaxStepMs per heartbeat, so one
+// late packet can't yank the beat.
+const float    kBeatRealignGain           = 0.2f;
+const int32_t  kBeatRealignMaxStepMs      = 20;
+// Realignments at least this large are always logged; smaller ones only with
+// kVerboseLogging.
+const int32_t  kBeatRealignLogMs          = 5;
 
 // ── ESP-NOW ──────────────────────────────────────────────────────────────────
 // All scarves must share a channel. 6 avoids overlap with 1 and 11.
