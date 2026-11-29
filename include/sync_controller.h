@@ -7,6 +7,7 @@
 // logs from the returned outcome.
 
 #include "config.h"
+#include "version.h"
 #include "heartbeat_packet.h"
 #include "mesh_types.h"
 #include "sync_state.h"

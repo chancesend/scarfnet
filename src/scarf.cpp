@@ -1,6 +1,7 @@
 #include "scarf.h"
 
 #include "config.h"
+#include "version.h"
 #include "defines.h"
 #include "patterns.h"
 #include "palettes.h"

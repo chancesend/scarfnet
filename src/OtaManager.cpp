@@ -1,5 +1,6 @@
 #include "OtaManager.h"
 #include "config.h"
+#include "version.h"
 #include "log.h"
 #include "login.h"
 

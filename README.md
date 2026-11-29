@@ -223,7 +223,8 @@ The extra-long press cycles through them; the choice survives reboots and firmwa
 | File | Purpose |
 |---|---|
 | `include/login.h` | **Gitignored.** OTA password and HTTP user. Must be created locally. |
-| `include/config.h` | All timing and tuning constants, `kScarfVersion` (increment before OTA flashing), and `kVerboseLogging`. Single source of truth — never hard-code timing values elsewhere. |
+| `include/config.h` | All timing and tuning constants, and `kVerboseLogging`. Single source of truth — never hard-code timing values elsewhere. |
+| `include/version.h` | `kScarfVersion` — increment before OTA flashing; scarves update to any higher version they hear. |
 | `include/defines.h` | Pin assignments, LED count, LED type enums, `SCARFNET_EMBEDDED` compile guard. |
 | `include/typedefs.h` | Core type aliases: `Leds` (`std::vector<CRGB>`) and `Rnd` (`uint16_t`). |
 
