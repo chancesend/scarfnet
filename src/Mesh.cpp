@@ -8,6 +8,7 @@
 
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <esp_timer.h>
 #include <Arduino.h>
 #include <cstring>
 
@@ -17,6 +18,7 @@ namespace Scarfnet {
 static Mesh* gMeshInstance = nullptr;
 
 static constexpr uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -98,7 +100,7 @@ void Mesh::update() {
         memcpy(slot.data, data, copyLen);
         slot.len = copyLen;
         slot.signal = {(int8_t)info->rx_ctrl->rssi, (int8_t)info->rx_ctrl->noise_floor,
-                       (uint8_t)info->rx_ctrl->channel};
+                       (uint8_t)info->rx_ctrl->channel, esp_timer_get_time()};
     });
 }
 
@@ -127,7 +129,7 @@ void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len, cons
     TimeMs now    = millis();
 
     bool isNew = _tracker.saw(nodeId, now);
-    updateClock(pkt.currentTimeMs);
+    updateClock(pkt.currentTimeMs, signal.arrivalUs);
 
     if (kVerboseLogging)
         Scarfnet::log("[MESH][RCV node %u] ver=%u pattern=%s ci=%u rnd=%u ti=%u beat=%u/%u peerTime=%u myTime=%u",
@@ -144,12 +146,11 @@ void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len, cons
 
 // ─── Clock sync ─────────────────────────────────────────────────────────────
 
-void Mesh::updateClock(TimeMs pktCurrentTimeMs) {
-    TimeMs  localMs  = millis();
-    TimeDiffMs rawDelta = timeDiff(pktCurrentTimeMs, localMs);
+void Mesh::updateClock(TimeMs pktCurrentTimeMs, int64_t arrivalUs) {
+    TimeDiffMs rawDelta = timeDiff(pktCurrentTimeMs, ClockSync::localMsAtSend(arrivalUs));
     TimeDiffMs before   = _clock.offset;
 
-    switch (_clock.update(pktCurrentTimeMs, localMs)) {
+    switch (_clock.updateFromArrival(pktCurrentTimeMs, arrivalUs)) {
         case ClockSync::Action::Warmup:
             Scarfnet::log("[SYNC] warmup %d/%d offset=%dms",
                           _clock.samples, kClockWarmupSamples, (int)rawDelta);

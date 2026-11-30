@@ -104,6 +104,14 @@ const int      kClockWarmupSamples        = 3;
 // clock domain: jump to it if ahead, ignore it if behind (see clock_sync.h).
 const int32_t  kClockMaxDeviationMs       = 5000;
 
+// Radio time from esp_now_send() to the receive callback. A heartbeat's
+// timestamp is this old when it arrives; uncompensated, every received packet
+// pulls the network clock back by alpha × the delay and the fleet's shared
+// clock runs slow (measured: −0.17% with 6 scarves). Arrival is stamped in the
+// receive callback, so time queued for the loop doesn't count. Microseconds so
+// it can be tuned finer than the millisecond clock.
+const int64_t  kClockOneWayDelayUs        = 1850;
+
 // Weight of each new in-range sample in the offset estimate.
 const float    kClockEmaAlpha             = 0.4f;
 

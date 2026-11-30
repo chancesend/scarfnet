@@ -47,10 +47,10 @@ void Scarf::sendMessage()
     _taskSendMessage.setInterval(kHeartbeatIntervalMs + jitter);
     // This scarf's own state, once per heartbeat, so a monitor that attaches
     // mid-session (without resetting the scarf) has it within seconds.
-    Scarfnet::log("[MESH][TX] node=%u ver=%u pattern=%s ci=%u ti=%u beat=%u tap=%d peers=%u heap=%u",
+    Scarfnet::log("[MESH][TX] node=%u ver=%u pattern=%s ci=%u ti=%u beat=%u tap=%d peers=%u heap=%u mesh=%u",
                   pkt.id, pkt.version, pkt.pattern, pkt.changeIndex, pkt.tempoIndex,
                   pkt.beatIntervalMs, (int)_sync.tempo().tapMode, (unsigned)_mesh->nodeCount(),
-                  (unsigned)ESP.getFreeHeap());
+                  (unsigned)ESP.getFreeHeap(), pkt.currentTimeMs);
     if (kVerboseLogging)
         Scarfnet::log("[SND] id=%u pattern=%s ci=%u time=%u rnd=%u ti=%u beat=%u/%u ver=%u",
                       pkt.id, pkt.pattern, pkt.changeIndex, pkt.currentTimeMs,

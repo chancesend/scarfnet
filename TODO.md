@@ -1,14 +1,14 @@
 # TODO
 
 - [x] Upgrade to recent version of ESP-IDF and Arduino frameworks
-- [ ] Fix tap-tempo sync issues
+- [x] Fix tap-tempo sync issues
 
 ## Pattern enhancements
 - [ ] Add a couple of modes that attempt to do "swarming" logic by taking into account time-of-arrival delays between scarves, so that the LED patterns are not all the same (they are either offset in time, or do slightly different patterns for interesting visual effects)
     - [ ] Add very slight delay of secondary nodes when playing received pattern?
     - [ ] Can we make all the scarves extensions of the same pattern?
 
-- [ ] RSSI per peer: copy `info->rx_ctrl` (RSSI, noise floor, channel) from the ESP-NOW recv callback into the rx queue entry
+- [x] RSSI per peer: copy `info->rx_ctrl` (RSSI, noise floor, channel) from the ESP-NOW recv callback into the rx queue entry
     - [x] Log RSSI, noise floor, and channel per received packet
     - [ ] Proximity glow test pattern (not in the regular rotation): brighten/shift hue as peers get closer, with EMA smoothing and hysteresis on coarse RSSI buckets
     - [ ] Probably needs a faster beacon (0.5–1 s) while the pattern is active; 5 s heartbeats are too slow to feel responsive

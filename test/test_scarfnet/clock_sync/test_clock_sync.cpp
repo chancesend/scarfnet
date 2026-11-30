@@ -2,6 +2,7 @@
 #include <clock_sync.h>
 
 using Scarfnet::ClockSync;
+using Scarfnet::TimeMs;
 
 // ---------------------------------------------------------------------------
 // Warmup phase: hard-set for first kClockWarmupSamples samples
@@ -342,8 +343,71 @@ void test_clock_sync_jump_ahead_is_immediate()
 
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Fleet: delivery delay must not make the shared clock run slow
+// ---------------------------------------------------------------------------
+
+// Scarves whose millis() started at different times exchange heartbeats that
+// take `delayUs` to arrive. Returns how far the network clock has
+// fallen behind real time after `rounds` heartbeats from each scarf.
+static int32_t fleetClockLossMs(bool compensate, int64_t delayUs, int rounds)
+{
+    const int N = 6;
+    ClockSync cs[N];
+    const TimeMs boot[N] = {0, 1234, 98765, 4000, 77, 50000};  // millis() = real - boot
+    auto local   = [&](int i, TimeMs real) { return real - boot[i]; };
+    auto localUs = [&](int i, int64_t realUs) { return realUs - (int64_t)boot[i] * 1000; };
+
+    TimeMs real = 100000;
+    for (int r = 0; r < rounds; ++r) {
+        for (int from = 0; from < N; ++from) {
+            real += 5000 / N;  // heartbeats spread over each 5 s round
+            TimeMs stamped = cs[from].timeMs(local(from, real));
+            int64_t arrivalUs = (int64_t)real * 1000 + delayUs;
+            for (int to = 0; to < N; ++to) {
+                if (to == from) continue;
+                int64_t atUs = localUs(to, arrivalUs);
+                if (compensate) cs[to].updateFromArrival(stamped, atUs);
+                else            cs[to].update(stamped, (TimeMs)(atUs / 1000));
+            }
+        }
+    }
+    // Network time on scarf 0 minus real time, relative to where it settled
+    // after warmup (scarf 0's own millis offset at boot).
+    return (int32_t)(cs[0].timeMs(local(0, real)) - real);
+}
+
+void test_clock_sync_fleet_clock_holds_real_time_with_delivery_delay()
+{
+    int32_t early = fleetClockLossMs(true, kClockOneWayDelayUs, 10);
+    int32_t late  = fleetClockLossMs(true, kClockOneWayDelayUs, 130);  // ~10 more minutes
+    TEST_ASSERT_INT32_WITHIN(5, early, late);
+}
+
+void test_clock_sync_fleet_clock_runs_slow_without_compensation()
+{
+    // Documents the bug the arrival-time API fixes: treating the arrival
+    // time as the send time loses alpha × delay per packet. 4 ms is about what
+    // the field measurement implied once queueing in the loop was included.
+    int32_t early = fleetClockLossMs(false, 4000, 10);
+    int32_t late  = fleetClockLossMs(false, 4000, 130);
+    TEST_ASSERT_TRUE(late < early - 100);
+}
+
+void test_clock_sync_local_ms_at_send_subtracts_delay_in_us()
+{
+    // Sent at millis() == 5000 exactly when arrival - delay crosses 5 000 000 us.
+    const int64_t sentAt5000Us = 5000000 + kClockOneWayDelayUs;
+    TEST_ASSERT_EQUAL_UINT32(4999, ClockSync::localMsAtSend(sentAt5000Us - 1));
+    TEST_ASSERT_EQUAL_UINT32(5000, ClockSync::localMsAtSend(sentAt5000Us));
+    TEST_ASSERT_EQUAL_UINT32(5000, ClockSync::localMsAtSend(sentAt5000Us + 999));
+}
+
 void clock_sync_tests()
 {
+    RUN_TEST(test_clock_sync_local_ms_at_send_subtracts_delay_in_us);
+    RUN_TEST(test_clock_sync_fleet_clock_holds_real_time_with_delivery_delay);
+    RUN_TEST(test_clock_sync_fleet_clock_runs_slow_without_compensation);
     RUN_TEST(test_clock_sync_small_correction_slews_not_skips);
     RUN_TEST(test_clock_sync_negative_correction_never_runs_backward);
     RUN_TEST(test_clock_sync_max_slewed_gap_closes_within_10s);

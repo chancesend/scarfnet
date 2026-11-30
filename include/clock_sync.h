@@ -25,8 +25,8 @@ struct ClockSync {
 
     enum class Action { Warmup, Track, JumpAhead, IgnoreBehind };
 
-    // Feed one received peer timestamp. localMs is millis() when the packet
-    // is processed. Returns what was done with the sample.
+    // Feed one peer timestamp. localMs is millis() at the instant the peer
+    // stamped it. Returns what was done with the sample.
     Action update(TimeMs peerTimeMs, TimeMs localMs) {
         TimeDiffMs rawDelta = timeDiff(peerTimeMs, localMs);
 
@@ -54,6 +54,18 @@ struct ClockSync {
         rebaseSlew(localMs);
         offset = offsetAdd(offset, (TimeDiffMs)lroundf(kClockEmaAlpha * (float)diff));
         return Action::Track;
+    }
+
+    // Feed a heartbeat by its arrival: `arrivalLocalUs` is the microsecond
+    // timer millis() is derived from, read when the packet arrived.
+    Action updateFromArrival(TimeMs peerTimeMs, int64_t arrivalLocalUs) {
+        return update(peerTimeMs, localMsAtSend(arrivalLocalUs));
+    }
+
+    // millis() at the instant the sender stamped a packet that arrived at
+    // `arrivalLocalUs`, kClockOneWayDelayUs earlier.
+    static TimeMs localMsAtSend(int64_t arrivalLocalUs) {
+        return (TimeMs)((arrivalLocalUs - kClockOneWayDelayUs) / 1000);
     }
 
     // Offset actually applied at localMs: slewing from where it was at the last

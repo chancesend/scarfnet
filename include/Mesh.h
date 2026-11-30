@@ -70,11 +70,12 @@ private:
         int8_t  rssiDbm;
         int8_t  noiseFloorDbm;
         uint8_t channel;
+        int64_t arrivalUs;  // esp_timer_get_time() in the receive callback, before any queueing
     };
     // Processes one received packet on the loop task.
     void handleReceived(const uint8_t* mac, const uint8_t* data, int len, const RxSignal& signal);
     // Feed a peer's timestamp to the clock estimate, with logging.
-    void updateClock(TimeMs pktCurrentTimeMs);
+    void updateClock(TimeMs pktCurrentTimeMs, int64_t arrivalUs);
 
     static NodeId macToNodeId(const uint8_t* mac);
 
