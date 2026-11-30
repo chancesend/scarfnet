@@ -55,9 +55,9 @@ struct TempoSync
     // A tap in tap mode. Only a tap that leaves a tempo active is announced —
     // the first tap of a fresh sequence has no tempo yet and must not clear
     // the network's.
-    void tap(TimeMs now)
+    void tap(TimeMs localMs, TimeMs meshMs)
     {
-        tempo.tap(now);
+        tempo.tap(localMs, meshMs);
         if (tempo.isActive()) ++index;
     }
 

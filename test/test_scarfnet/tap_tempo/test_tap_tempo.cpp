@@ -123,6 +123,89 @@ void test_tap_tempo_invalid_tap_does_not_reset_active_tempo() {
     TEST_ASSERT_UINT16_WITHIN(5, 500, tt.beatIntervalMs());
 }
 
+// ─── Local clock for intervals, mesh time for the beat ───────────────────────
+
+void test_tap_tempo_interval_ignores_mesh_clock_corrections() {
+    // Field capture: taps 502 ms apart on the local clock, while clock sync
+    // pulled mesh time back ~9 ms per tap. The tempo must come from the
+    // local gaps.
+    TapTempo tt;
+    TimeMs local = 10000, mesh = 50000;
+    for (int i = 0; i < 9; ++i) {
+        tt.tap(local, mesh);
+        local += 502;
+        mesh  += 502 - 9;
+    }
+    TEST_ASSERT_EQUAL_UINT16(502, tt.beatIntervalMs());
+}
+
+void test_tap_tempo_beat_anchors_at_mesh_time_of_tap() {
+    TapTempo tt;
+    tt.tap(1000, 70000);
+    tt.tap(1500, 70480);
+    TEST_ASSERT_EQUAL_UINT16(0, tt.beatPhaseMs(70480));
+    TEST_ASSERT_EQUAL_UINT16(100, tt.beatPhaseMs(70580));
+}
+
+// ─── Skipped beats and pauses ────────────────────────────────────────────────
+
+static void steadyTaps(TapTempo& tt, TimeMs& t, int count, uint32_t intervalMs)
+{
+    for (int i = 0; i < count; ++i) { tt.tap(t); t += intervalMs; }
+    t -= intervalMs;  // t = time of the last tap
+}
+
+void test_tap_tempo_discards_skipped_beat_but_keeps_phase() {
+    TapTempo tt;
+    TimeMs t = 0;
+    steadyTaps(tt, t, 9, 500);
+    t += 950;  // 1.9 beats: a missed tap
+    tt.tap(t);
+    TEST_ASSERT_EQUAL_UINT16(500, tt.beatIntervalMs());
+    TEST_ASSERT_EQUAL_UINT16(0, tt.beatPhaseMs(t));  // still on this tap's beat
+}
+
+void test_tap_tempo_keeps_gap_at_discard_threshold() {
+    TapTempo tt;
+    TimeMs t = 0;
+    steadyTaps(tt, t, 2, 500);
+    t += (uint32_t)(500 * kTapDiscardAboveIntervals);  // exactly 1.5 beats: kept
+    tt.tap(t);
+    TEST_ASSERT_EQUAL_UINT16(625, tt.beatIntervalMs());
+}
+
+void test_tap_tempo_pause_restarts_the_average() {
+    TapTempo tt;
+    TimeMs t = 0;
+    steadyTaps(tt, t, 9, 500);
+    t += (uint32_t)(500 * kTapRestartAfterIntervals) + 1;  // > 2 beats: a pause
+    tt.tap(t);
+    TEST_ASSERT_EQUAL_UINT16(500, tt.beatIntervalMs());  // tempo kept...
+    TEST_ASSERT_EQUAL_UINT16(0, tt.beatPhaseMs(t));      // ...beat re-anchored
+    t += 857;  // then a much slower tempo is taken at once, not discarded
+    tt.tap(t);
+    TEST_ASSERT_EQUAL_UINT16(857, tt.beatIntervalMs());
+}
+
+void test_tap_tempo_recorded_session_with_missed_beats() {
+    // Local inter-tap gaps from a field capture tapping to a 120 BPM
+    // metronome, including one missed beat (948) and a longer pause (1974).
+    static const uint16_t gaps[] = {
+        527, 501, 511, 528, 510, 479, 466, 522, 541, 488, 479, 527, 477, 501, 519, 480,
+        523, 526, 948, 520, 482, 497, 495, 511, 511, 489, 492, 507, 512, 515, 502, 483,
+        484, 490, 524, 504, 480, 513, 516, 483, 496, 509, 1974, 536, 487, 503, 483, 504,
+        512, 476, 517, 515, 489, 499, 493, 485, 503, 512, 508, 503, 499, 507, 484};
+    TapTempo tt;
+    TimeMs t = 1000;
+    tt.tap(t);
+    for (size_t i = 0; i < sizeof(gaps) / sizeof(gaps[0]); ++i) {
+        t += gaps[i];
+        tt.tap(t);
+        if (i >= 8) TEST_ASSERT_UINT16_WITHIN(45, 502, tt.beatIntervalMs());  // was 554 and 677 before
+    }
+    TEST_ASSERT_UINT16_WITHIN(8, 502, tt.beatIntervalMs());
+}
+
 // ─── Smoothing ───────────────────────────────────────────────────────────────
 
 void test_tap_tempo_smoothing_converges() {
@@ -215,6 +298,12 @@ void tap_tempo_tests() {
     RUN_TEST(test_tap_tempo_accepts_min_bpm_boundary);
     RUN_TEST(test_tap_tempo_accepts_max_bpm_boundary);
     RUN_TEST(test_tap_tempo_invalid_tap_does_not_reset_active_tempo);
+    RUN_TEST(test_tap_tempo_interval_ignores_mesh_clock_corrections);
+    RUN_TEST(test_tap_tempo_beat_anchors_at_mesh_time_of_tap);
+    RUN_TEST(test_tap_tempo_discards_skipped_beat_but_keeps_phase);
+    RUN_TEST(test_tap_tempo_keeps_gap_at_discard_threshold);
+    RUN_TEST(test_tap_tempo_pause_restarts_the_average);
+    RUN_TEST(test_tap_tempo_recorded_session_with_missed_beats);
     RUN_TEST(test_tap_tempo_smoothing_converges);
     RUN_TEST(test_tap_tempo_beat_phase_zero_immediately_after_tap);
     RUN_TEST(test_tap_tempo_beat_phase_progresses);

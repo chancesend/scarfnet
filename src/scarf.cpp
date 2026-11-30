@@ -219,7 +219,7 @@ void Scarf::processEvent(const ObservableButton::Event& event)
         {
             if (_sync.tempo().tapMode) {
                 const uint32_t downMs = _nextPatternButton.lastDownMs();
-                _sync.tap(_mesh->timeMsAt(downMs));
+                _sync.tap(downMs, _mesh->timeMsAt(downMs));
                 const TempoSync& t = _sync.tempo();
                 Scarfnet::log("eDown (tap-tempo) interval=%ums active=%d ti=%u early=%ums",
                     t.tempo.beatIntervalMs(), (int)t.tempo.isActive(), t.index,

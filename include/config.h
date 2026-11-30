@@ -65,6 +65,12 @@ const float    kTapMinBpm                 = 30.0f;
 const float    kTapMaxBpm                 = 300.0f;
 // A longer gap between taps starts a new tap sequence.
 const uint32_t kTapMaxGapMs               = 3000;
+// With a tempo running, a gap longer than this many beats is a stumble or a
+// missed tap: it re-anchors the beat but stays out of the average.
+const float    kTapDiscardAboveIntervals  = 1.5f;
+// A gap longer than this many beats is a pause: the beat re-anchors and the
+// average starts over, so the next gap sets the tempo (how to slow down a lot).
+const float    kTapRestartAfterIntervals  = 2.5f;
 // Followers nudge their beat toward each same-tempo heartbeat by this fraction
 // of the phase error, at most kBeatRealignMaxStepMs per heartbeat, so one
 // late packet can't yank the beat.

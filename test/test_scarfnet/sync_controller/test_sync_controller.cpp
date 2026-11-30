@@ -128,8 +128,8 @@ void test_sync_controller_newer_tempo_rebroadcasts()
 {
     TestScarf tapper(1), listener(2);
     tapper.sync.toggleTapMode();
-    tapper.sync.tap(1000);
-    tapper.sync.tap(1500);
+    tapper.sync.tap(1000, 1000);
+    tapper.sync.tap(1500, 1500);
     auto r = listener.hear(tapper.heartbeat(1600));
     TEST_ASSERT_TRUE(r.tempo == TempoSync::Result::Adopted);
     TEST_ASSERT_TRUE(r.decision == UpdateDecision::Ignore);
@@ -142,8 +142,8 @@ void test_sync_controller_beat_realign_does_not_rebroadcast()
     // flood the mesh.
     TestScarf tapper(1), listener(2);
     tapper.sync.toggleTapMode();
-    tapper.sync.tap(1000);
-    tapper.sync.tap(1500);
+    tapper.sync.tap(1000, 1000);
+    tapper.sync.tap(1500, 1500);
     listener.hear(tapper.heartbeat(1600));
     auto r = listener.hear(tapper.heartbeat(6600));
     TEST_ASSERT_TRUE(r.tempo == TempoSync::Result::Realigned);

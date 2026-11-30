@@ -14,8 +14,8 @@ static TempoSync::Result deliver(const TempoSync& from, TempoSync& to, TimeMs no
 // Tap twice to set a tempo of `intervalMs`, finishing at `start + intervalMs`.
 static void tapTempo(TempoSync& s, TimeMs start, uint16_t intervalMs)
 {
-    s.tap(start);
-    s.tap(start + intervalMs);
+    s.tap(start, start);
+    s.tap(start + intervalMs, start + intervalMs);
 }
 
 // ─── Index ordering ──────────────────────────────────────────────────────────
@@ -48,9 +48,9 @@ void test_tempo_first_tap_without_tempo_is_not_announced()
     TempoSync s;
     s.enterTapMode();
     uint16_t afterEnter = s.index;
-    s.tap(1000);
+    s.tap(1000, 1000);
     TEST_ASSERT_EQUAL_UINT16(afterEnter, s.index);
-    s.tap(1600);
+    s.tap(1600, 1600);
     TEST_ASSERT_EQUAL_UINT16(afterEnter + 1, s.index);
     TEST_ASSERT_EQUAL_UINT16(600, s.tempo.beatIntervalMs());
 }
@@ -182,7 +182,7 @@ void test_tempo_follower_stays_on_tapper_beat_over_time()
     // the fraction while followers got it rounded, they'd drift apart.
     TempoSync tapper, follower;
     tapper.enterTapMode();
-    tapper.tap(1000); tapper.tap(1500); tapper.tap(2001); tapper.tap(2502);
+    tapper.tap(1000, 1000); tapper.tap(1500, 1500); tapper.tap(2001, 2001); tapper.tap(2502, 2502);
     deliver(tapper, follower, 2600);
 
     TimeMs later = 2600 + 600000;  // 10 minutes on, no further heartbeats

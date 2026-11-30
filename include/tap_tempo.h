@@ -3,7 +3,7 @@
 // Pure tap-tempo types — no hardware, no Arduino, natively testable.
 //
 // On the tapping scarf (in tap-tempo mode):
-//   tap(meshTime)            — call on every short press
+//   tap(localMs, meshMs)     — call on every tap
 //   reset()                  — call when exiting tap-tempo mode
 //
 // On receiving scarves:
@@ -29,36 +29,24 @@ struct TapTempo {
     // Rolling average window for smoothing inter-tap intervals.
     static constexpr int      kSmoothing = 8;
 
-    // Record a tap at `now` (mesh time). Two taps establish a tempo.
-    // Taps whose implied BPM falls outside [kTapMinBpm, kTapMaxBpm] are ignored.
-    void tap(TimeMs now) {
-        if (_hasTapped && (now - _lastTapMs) < kMaxGapMs) {
-            float sample = (float)(now - _lastTapMs);
-            float bpm    = 60000.0f / sample;
-            if (bpm >= kTapMinBpm && bpm <= kTapMaxBpm) {
-                // Simple moving average over the last kSmoothing intervals.
-                _samples[_sampleHead] = sample;
-                _sampleHead = (_sampleHead + 1) % kSmoothing;
-                if (_sampleCount < kSmoothing) _sampleCount++;
-
-                // Whole ms: the interval is sent rounded, and the tapper
-                // must run the exact interval its followers run.
-                float sum = 0.0f;
-                for (int i = 0; i < _sampleCount; i++) sum += _samples[i];
-                _intervalMs = std::round(sum / (float)_sampleCount);
-
-                _active     = true;
-                _lastBeatMs = now;
+    // Record a tap. Gaps between taps are measured on the local clock
+    // (`localMs`, millis()): mesh time is nudged by every clock-sync update,
+    // and a tap sets off a burst of heartbeats, so mesh-time gaps come out
+    // short while tapping. The beat is anchored in mesh time (`meshMs`, the
+    // same instant) so all scarves agree where it falls. Two taps establish a
+    // tempo; gaps implying a BPM outside [kTapMinBpm, kTapMaxBpm] are ignored.
+    void tap(TimeMs localMs, TimeMs meshMs) {
+        const uint32_t gap = localMs - _lastTapMs;
+        if (_hasTapped && gap < kMaxGapMs) {
+            if (_active && gap > _intervalMs * kTapRestartAfterIntervals) {
+                restartAverage(meshMs);  // a pause
+            } else if (_sampleCount > 0 && gap > _intervalMs * kTapDiscardAboveIntervals) {
+                _lastBeatMs = meshMs;    // a stumble or missed tap: still on a beat
+            } else {
+                addSample((float)gap, meshMs);
             }
-            // Out-of-range taps are silently ignored; _lastTapMs still advances
         } else if (_active) {
-            // Gap too long but tempo is established — re-anchor the beat phase
-            // to now so beat/bar numbers restart from this point. The interval
-            // is preserved; clear the sample buffer so subsequent taps build a
-            // fresh average rather than blending with stale inter-tap gaps.
-            _lastBeatMs  = now;
-            _sampleCount = 0;
-            _sampleHead  = 0;
+            restartAverage(meshMs);
         } else {
             // No established tempo yet — start fresh.
             _intervalMs  = 0.0f;
@@ -67,8 +55,11 @@ struct TapTempo {
             _active      = false;
         }
         _hasTapped = true;
-        _lastTapMs = now;
+        _lastTapMs = localMs;
     }
+
+    // For callers whose local and mesh clocks are the same (the sim, tests).
+    void tap(TimeMs now) { tap(now, now); }
 
     // Update beat reference from a received heartbeat.
     // `intervalMs`        — sender's beat period
@@ -136,9 +127,32 @@ struct TapTempo {
     }
 
 private:
+    void addSample(float gapMs, TimeMs meshMs) {
+        if (60000.0f / gapMs < kTapMinBpm || 60000.0f / gapMs > kTapMaxBpm) return;
+        // Moving average over the last kSmoothing gaps, in whole ms: the
+        // interval is sent rounded, and the tapper must run the exact
+        // interval its followers run.
+        _samples[_sampleHead] = gapMs;
+        _sampleHead = (_sampleHead + 1) % kSmoothing;
+        if (_sampleCount < kSmoothing) _sampleCount++;
+        float sum = 0.0f;
+        for (int i = 0; i < _sampleCount; i++) sum += _samples[i];
+        _intervalMs = std::round(sum / (float)_sampleCount);
+        _active     = true;
+        _lastBeatMs = meshMs;
+    }
+
+    // Re-anchor the beat at this tap and start a fresh average; the interval
+    // is kept until the next gap replaces it.
+    void restartAverage(TimeMs meshMs) {
+        _lastBeatMs  = meshMs;
+        _sampleCount = 0;
+        _sampleHead  = 0;
+    }
+
     bool   _active      = false;
     bool   _hasTapped   = false;       // true after the first tap; guards against t=0 false-positive
-    TimeMs _lastTapMs   = 0;           // mesh time of the most recent tap
+    TimeMs _lastTapMs   = 0;           // local time (millis) of the most recent tap
     TimeMs _lastBeatMs  = 0;           // mesh time of the most recent beat
     float  _intervalMs  = 0.0f;        // current beat interval (ms), averaged from _samples
     float  _samples[kSmoothing] = {};  // circular buffer of recent inter-tap intervals

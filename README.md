@@ -180,6 +180,8 @@ Tempo travels in the heartbeat as a beat interval and phase, versioned by its ow
 
 The interval is whole milliseconds everywhere, so every scarf runs exactly the tapper's tempo. Followers also nudge their beat a little toward each same-tempo heartbeat (`kBeatRealignGain`), so clock-sync adjustments can't let them drift off the beat; the tapper is the reference and never moves.
 
+Gaps between taps are measured on the scarf's own clock, not mesh time: clock-sync nudges mesh time on every heartbeat, and each tap sets off a burst of them. With a tempo running, a gap over `kTapDiscardAboveIntervals` beats (a stumble or missed tap) re-anchors the beat but stays out of the average; a gap over `kTapRestartAfterIntervals` beats is a pause, and the next gap sets the tempo outright — that's how to slow down a lot.
+
 ### ObservableButton (`include/ObservableButton.h`, `src/ObservableButton.cpp`)
 
 Polls the button on a `TaskScheduler` task, debounces it (`button_debouncer.h`), classifies presses (`button_state_machine.h`) into `eDown`, `ePress`, `eLongPress` and `eExtraLongPress`, and notifies observers. A pin interrupt timestamps the press edge (`press_timing.h`, `lastDownMs()`), so tap tempo is accurate to about a millisecond instead of the 50 ms poll interval; the poll still decides whether a press happened, since GPIO39 can see spurious interrupts while Wi-Fi is active.

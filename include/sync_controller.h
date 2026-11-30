@@ -74,7 +74,7 @@ public:
         else                _tempo.enterTapMode();
     }
 
-    void tap(TimeMs now) { _tempo.tap(now); }
+    void tap(TimeMs localMs, TimeMs meshMs) { _tempo.tap(localMs, meshMs); }
 
     const SyncState& state()            const { return _sync; }
     const TempoSync& tempo()            const { return _tempo; }
