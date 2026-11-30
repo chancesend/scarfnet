@@ -1,8 +1,11 @@
 #pragma once
 
-#include "mesh_types.h" // TimeMs
+#include "mesh_types.h"
 #include "patterns.h"
 #include "palettes.h"
+#include "config.h"
+#include "transition.h"
+#include "pattern_stepper.h"
 #include <cstdint>
 #include <memory>
 
@@ -29,9 +32,10 @@ public:
     // Returns the name of the currently active pattern.
     std::string getCurrentPattern();
 
-    // Renders the current pattern into leds using the given mesh timestamp and beat state.
-    void runCurrentPattern(Leds& leds, TimeMs nodeTimeMs, const BeatInfo& beat,
-                            const NodeInfo& nodeInfo);
+    // Renders the current pattern into leds using the given mesh timestamp and
+    // beat state. Returns the strip brightness to show them at (see PatternFcn).
+    uint8_t runCurrentPattern(Leds& leds, TimeMs nodeTimeMs, const BeatInfo& beat,
+                              const NodeInfo& nodeInfo);
 
     // Switches to a random pattern (excluding current) and updates the randomizer seed.
     void incrementPattern(Rnd randomizer);
@@ -45,26 +49,33 @@ public:
     void blendPalette(TimeMs nodeTimeMs);
 
 private:
+    // One pattern being rendered, with its own frame. A pattern that builds on
+    // its previous frame needs that frame to be only its own: the cross-fade
+    // output is composed separately and never written back.
+    struct Track {
+        PatternList::iterator pattern;
+        Rnd            rnd        {0};
+        Rnd            localRnd   {0};  // re-randomized locally on each pattern/seed change
+        Leds           leds;
+        uint8_t        brightness {255};
+        PatternStepper stepper;
+    };
+
     void initPatterns();
+    void render(Track& track, PatternContext ctx, TimeMs nodeTimeMs, size_t ledCount);
 
     PatternList _patterns;
-    PatternList::iterator _currentPattern;
     CRGBPalette16 _currentPalette {CRGB::Black};
     CRGBPalette16 _targetPalette {RainbowColors_p};
-    Rnd _currentRandomizer {0};
-    Rnd _localRnd          {0};  // re-randomized locally on each pattern/seed change
 
-    // Pattern cross-fade: previous pattern state retained until transition completes.
-    PatternList::iterator _previousPattern;
-    Rnd      _previousRandomizer {0};
-    Rnd      _previousLocalRnd   {0};
-    TimeMs   _transitionStartMs  {0};   // 0 = no transition in progress
-    bool     _transitionPending  {false};
+    Track      _current;
+    Track      _previous;  // outgoing pattern, kept until the cross-fade completes
+    Transition _patternFade {kPatternTransitionMs};
 
     // Palette cross-fade: lerp from _prevPalette → _targetPalette over kPaletteTransitionMs.
+    // Armed on boot so the palette fades in immediately.
     CRGBPalette16 _prevPalette   {CRGB::Black};
-    TimeMs   _paletteStartMs     {0};   // 0 = no palette transition in progress
-    bool     _palettePending     {true};  // true on boot so palette fades in immediately
+    Transition    _paletteFade   {kPaletteTransitionMs, /*armed=*/true};
 
     // Recency tracking for biased pattern selection.
     // _lastUsed[i] = _selectCount value when pattern i was last chosen.

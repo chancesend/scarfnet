@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scarf Mesh</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --line: #e2dfd8; --text: #1d1c1a; --muted: #75716a;
+  --accent: #3a6df0; --good: #1f9d55; --warn: #c27c0e; --bad: #d64545; --ring: #d9d5cc;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121315; --panel: #1b1c1f; --line: #2c2e33; --text: #e9e7e2; --muted: #8d8a84;
+    --accent: #7096ff; --good: #3ccf7f; --warn: #f0a83a; --bad: #ff6b6b; --ring: #2c2e33;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121315; --panel: #1b1c1f; --line: #2c2e33; --text: #e9e7e2; --muted: #8d8a84;
+  --accent: #7096ff; --good: #3ccf7f; --warn: #f0a83a; --bad: #ff6b6b; --ring: #2c2e33;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+.mono, td.num, .log, .t { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
+header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px;
+  padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel);
+  position: sticky; top: 0; z-index: 2;
+}
+header h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 650; }
+.stat { color: var(--muted); }
+.stat b { color: var(--text); font-weight: 600; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: 1px; }
+.dot.live { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 25%, transparent); }
+.dot.err { background: var(--bad); }
+#status { flex: 1 1 260px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main {
+  display: grid; gap: 12px; padding: 12px 16px 24px;
+  grid-template-columns: minmax(300px, 440px) 1fr;
+  grid-template-areas: "map peers" "chart chart" "events log";
+}
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; grid-template-areas: "map" "peers" "chart" "events" "log"; }
+}
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; display: flex; flex-direction: column; }
+section > h2 {
+  font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
+  margin: 0; padding: 9px 12px; border-bottom: 1px solid var(--line); font-weight: 600;
+  display: flex; align-items: center; gap: 10px;
+}
+section > h2 .spacer { flex: 1; }
+#map { grid-area: map; } #peers { grid-area: peers; } #chartbox { grid-area: chart; }
+#events { grid-area: events; } #logbox { grid-area: log; }
+#mapsvg { width: 100%; aspect-ratio: 6 / 5; display: block; }
+#mapsvg text { fill: var(--text); font-size: 11px; font-family: ui-monospace, Menlo, monospace; }
+#mapsvg .sub { fill: var(--muted); font-size: 10px; }
+#mapsvg .ring { fill: none; stroke: var(--ring); stroke-dasharray: 2 4; }
+#mapsvg .ringlabel { fill: var(--muted); font-size: 9px; }
+.tablewrap { overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; font-size: 11px; position: sticky; top: 0; background: var(--panel); }
+td.num, th.num { text-align: right; }
+tr.hl td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+tr.stale td { color: var(--muted); }
+tr.gone td { color: var(--muted); text-decoration: line-through; }
+.warn { color: var(--warn); font-weight: 600; }
+.tapbadge { font-size: 10px; font-weight: 700; letter-spacing: .05em; color: var(--bg); background: var(--warn); border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.empty { color: var(--muted); padding: 18px 12px; }
+#chart { width: 100%; height: 220px; display: block; }
+#legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 0 12px 10px; color: var(--muted); font-size: 12px; }
+.list { overflow: auto; height: 340px; }
+.ev { display: grid; grid-template-columns: 70px 74px 1fr; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--line); align-items: baseline; }
+.ev .t { color: var(--muted); font-size: 11px; }
+.tag { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.k-join .tag, .k-pattern .tag { color: var(--good); }
+.k-leave .tag, .k-stuck .tag, .k-unknown .tag, .k-drops .tag, .k-boot .tag { color: var(--bad); }
+.k-press .tag, .k-button .tag, .k-accept .tag { color: var(--accent); }
+.k-clock .tag, .k-tempo .tag, .k-takeover .tag, .k-realign .tag, .k-tap .tag, .k-tapmode .tag, .k-ota .tag, .k-status .tag { color: var(--warn); }
+.log { white-space: pre-wrap; word-break: break-all; font-size: 11px; padding: 6px 12px; margin: 0; }
+.log .rx { color: var(--muted); }
+input[type=search] {
+  font: inherit; font-size: 12px; text-transform: none; letter-spacing: 0; padding: 3px 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 160px;
+}
+label.chk { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 12px; display: flex; gap: 4px; align-items: center; }
+button.theme { font: inherit; font-size: 12px; background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 6px; padding: 2px 8px; cursor: pointer; }
+@keyframes ping { from { r: 9; opacity: .9; } to { r: 28; opacity: 0; } }
+.ping { fill: none; stroke-width: 2; animation: ping .9s ease-out forwards; }
+@keyframes flow { from { stroke-dashoffset: 0; opacity: .9; } to { stroke-dashoffset: -40; opacity: 0; } }
+.flow { stroke-width: 2; stroke-dasharray: 6 6; animation: flow 1s linear forwards; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Scarf Mesh</h1>
+  <span id="status"><span class="dot" id="statusdot"></span><span id="statustext">Connecting…</span></span>
+  <span class="stat">self <b class="mono" id="selfid">—</b> <span class="mono" id="selfver"></span></span>
+  <span class="stat">pattern <b id="selfpattern">—</b></span>
+  <span class="stat">ci <b class="mono" id="selfci">—</b></span>
+  <span class="stat">tempo <b class="mono" id="selftempo">—</b> <span class="tapbadge" id="tapbadge" hidden>TAP</span></span>
+  <span class="stat">peers <b id="peercount">0</b></span>
+  <span class="stat">rx <b class="mono" id="rxrate">0</b>/min</span>
+  <span class="stat">heap <b class="mono" id="heap">—</b></span>
+  <button class="theme" id="themebtn" title="Toggle light/dark">◐</button>
+</header>
+
+<main>
+  <section id="map">
+    <h2>Heard by this scarf <span class="spacer"></span><span style="text-transform:none;letter-spacing:0">closer = stronger RSSI</span></h2>
+    <svg id="mapsvg" viewBox="-240 -200 480 400"></svg>
+  </section>
+
+  <section id="peers">
+    <h2>Peers</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th>Node</th><th class="num">Ver</th><th>Pattern</th><th class="num">ci</th><th class="num">BPM</th>
+          <th class="num">RSSI</th><th class="num">Avg</th><th class="num">NF</th><th class="num">Ch</th>
+          <th class="num">Pkts</th><th class="num">Last</th>
+        </tr></thead>
+        <tbody id="peerrows"></tbody>
+      </table>
+      <div class="empty" id="nopeers">No packets heard yet.</div>
+    </div>
+  </section>
+
+  <section id="chartbox">
+    <h2>RSSI over time (dBm) <span class="spacer"></span>
+      <label class="chk">window
+        <select id="window" style="font:inherit;font-size:12px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px">
+          <option value="120">2 min</option><option value="600" selected>10 min</option><option value="1800">30 min</option><option value="7200">2 h</option>
+        </select>
+      </label>
+    </h2>
+    <canvas id="chart"></canvas>
+    <div id="legend"></div>
+  </section>
+
+  <section id="events">
+    <h2>Events</h2>
+    <div class="list" id="eventlist"></div>
+  </section>
+
+  <section id="logbox">
+    <h2>Serial log <span class="spacer"></span>
+      <label class="chk"><input type="checkbox" id="hiderx"> hide RX</label>
+      <input type="search" id="filter" placeholder="filter">
+    </h2>
+    <div class="list" id="logscroll"><pre class="log" id="log"></pre></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const HEARTBEAT_S = 5, STALE_S = 2.5 * HEARTBEAT_S, RSSI_MIN = -95, RSSI_MAX = -30;
+const MAX_EVENTS = 400, MAX_LOG = 1500, MAX_SAMPLES = 5000;
+const COLORS = ["#3a86ff", "#ff6b6b", "#2ec4b6", "#ffb703", "#9b5de5", "#f15bb5",
+                "#00bbf9", "#80b918", "#fb8500", "#8d99ae", "#e76f51", "#06d6a0",
+                "#c77dff", "#4cc9f0", "#f4a261", "#b5179e"];
+const $ = id => document.getElementById(id);
+const short = n => (n >>> 0).toString(16).toUpperCase().padStart(8, "0").slice(-4);
+
+const state = { self: null, selfVer: null, selfPattern: null, selfCi: null, tempoMs: null, tapMode: false, peers: new Map(), rxTimes: [], maxVer: 0 };
+const bpm = ms => ms ? (60000 / ms).toFixed(1) : "";
+let replaying = false;  // true while applying the backlog: skip animations
+
+function peer(node) {
+  let p = state.peers.get(node);
+  if (!p) {
+    p = { node, color: COLORS[state.peers.size % COLORS.length], samples: [], pkts: 0, ema: null, gone: false };
+    state.peers.set(node, p);
+  }
+  return p;
+}
+
+// ── Event handling ───────────────────────────────────────────────────────────
+function handle(e) {
+  switch (e.kind) {
+    case "status":
+      $("statustext").textContent = e.text;
+      $("statusdot").className = "dot " + (/^(Connected|Replaying|Demo)/.test(e.text) ? "live" : /Can't|Lost|No scarf/.test(e.text) ? "err" : "");
+      break;
+    case "self": state.self = e.node; break;
+    case "tx":
+      Object.assign(state, { self: e.node, selfVer: e.ver, selfPattern: e.pattern, selfCi: e.ci,
+                             tempoMs: e.beat, tapMode: !!e.tap });
+      state.maxVer = Math.max(state.maxVer, e.ver);
+      $("heap").textContent = Math.round(e.heap / 1024) + " KB";
+      break;
+    case "boot":
+      for (const p of state.peers.values()) p.gone = true;
+      state.selfCi = null; state.tempoMs = 0; state.tapMode = false;
+      break;
+    case "rx": {
+      const p = peer(e.node);
+      Object.assign(p, { ver: e.ver, pattern: e.pattern, ci: e.ci, ti: e.ti, beat: e.beat, rssi: e.rssi, nf: e.nf, ch: e.ch, net: e.net, last: e.host, gone: false });
+      p.pkts++;
+      p.ema = p.ema == null ? e.rssi : p.ema + 0.3 * (e.rssi - p.ema);
+      p.samples.push([e.host, e.rssi, e.nf]);
+      if (p.samples.length > MAX_SAMPLES) p.samples.splice(0, p.samples.length - MAX_SAMPLES);
+      state.maxVer = Math.max(state.maxVer, e.ver);
+      state.rxTimes.push(e.host);
+      if (!replaying) pulse(p);
+      break;
+    }
+    case "join": peer(e.node).gone = false; break;
+    case "leave": peer(e.node).gone = true; break;
+    case "pattern": state.selfPattern = e.pattern; break;
+    case "accept": case "press": state.selfCi = e.ci; break;
+    case "tap": if (e.active) state.tempoMs = e.interval; break;
+    case "tapmode": state.tapMode = e.mode === "ON"; if (!state.tapMode) state.tempoMs = 0; break;
+    case "tempo": state.tempoMs = e.interval; break;
+    case "takeover": state.tapMode = false; state.tempoMs = e.interval; break;
+    case "mem": $("heap").textContent = Math.round(e.free / 1024) + " KB"; break;
+  }
+  addEvent(e);
+  addLog(e);
+}
+
+const DESCRIBE = {
+  join:    e => `${short(e.node)} joined (v${e.ver}, ${e.peers} peers)`,
+  leave:   e => `${short(e.node)} timed out (${e.peers} peers)`,
+  accept:  e => `took ${e.pattern} ci=${e.ci} from ${short(e.node)}`,
+  press:   e => `local press → ci=${e.ci}`,
+  pattern: e => `now playing ${e.pattern} (palette ${e.palette})`,
+  stuck:   e => `STUCK? rejected ${e.pattern} from ${short(e.node)}`,
+  unknown: e => `unknown pattern ${e.pattern} from ${short(e.node)} (v${e.ver})`,
+  tempo:   e => e.interval ? `adopted ${bpm(e.interval)} BPM from ${short(e.node)}` : `tempo cleared by ${short(e.node)}`,
+  takeover:e => `${short(e.node)} took over tap tempo (${bpm(e.interval)} BPM) — left tap mode`,
+  realign: e => `beat nudged ${e.shift > 0 ? "+" : ""}${e.shift} ms toward ${short(e.node)}`,
+  tapmode: e => `tap-tempo mode ${e.mode}`,
+  tap:     e => e.active ? `tap → ${bpm(e.interval)} BPM (${e.interval} ms)` : `tap (first)`,
+  clock:   e => `peer clock ${Math.abs(e.ms)} ms ${e.dir}`,
+  button:  e => `${e.press} press`,
+  drops:   e => `rx queue full — ${e.count} dropped`,
+  boot:    e => `scarf booted`,
+  ota:     e => e.text,
+  status:  e => e.text,
+};
+
+function fmtTime(e) {
+  if (e.t != null) {
+    const s = Math.floor(e.t / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+    return `${h ? h + ":" : ""}${String(m).padStart(h ? 2 : 1, "0")}:${String(s % 60).padStart(2, "0")}`;
+  }
+  return new Date(e.host * 1000).toLocaleTimeString([], { hour12: false });
+}
+
+function addEvent(e) {
+  const describe = DESCRIBE[e.kind];
+  if (!describe) return;
+  const row = document.createElement("div");
+  row.className = "ev k-" + e.kind;
+  row.innerHTML = `<span class="t"></span><span class="tag"></span><span></span>`;
+  row.children[0].textContent = fmtTime(e);
+  row.children[0].title = new Date(e.host * 1000).toLocaleString();
+  row.children[1].textContent = e.kind;
+  row.children[2].textContent = describe(e);
+  const list = $("eventlist");
+  list.prepend(row);
+  while (list.children.length > MAX_EVENTS) list.lastChild.remove();
+}
+
+const logLines = [];
+function addLog(e) {
+  if (!e.line) return;
+  logLines.push(e);
+  if (logLines.length > MAX_LOG) logLines.splice(0, logLines.length - MAX_LOG);
+  if (!replaying) scheduleLog();
+}
+let logPending = false;
+function scheduleLog() {
+  if (logPending) return;
+  logPending = true;
+  requestAnimationFrame(() => { logPending = false; renderLog(); });
+}
+function renderLog() {
+  const box = $("logscroll"), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  const f = $("filter").value.toLowerCase(), hideRx = $("hiderx").checked;
+  const frag = document.createDocumentFragment();
+  for (const e of logLines) {
+    if (hideRx && e.kind === "rx") continue;
+    if (f && !e.line.toLowerCase().includes(f)) continue;
+    const span = document.createElement("span");
+    if (e.kind === "rx") span.className = "rx";
+    span.textContent = e.line + "\n";
+    frag.append(span);
+  }
+  $("log").replaceChildren(frag);
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+$("filter").addEventListener("input", renderLog);
+$("hiderx").addEventListener("change", renderLog);
+
+// ── Map ──────────────────────────────────────────────────────────────────────
+const svg = $("mapsvg"), NS = "http://www.w3.org/2000/svg";
+const R_IN = 40, R_OUT = 165;
+const rssiRadius = r => R_IN + (R_OUT - R_IN) * (RSSI_MAX - Math.max(RSSI_MIN, Math.min(RSSI_MAX, r))) / (RSSI_MAX - RSSI_MIN);
+
+function el(tag, attrs, parent) {
+  const n = document.createElementNS(NS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (parent) parent.append(n);
+  return n;
+}
+const ringLayer = el("g", {}, svg), linkLayer = el("g", {}, svg), fxLayer = el("g", {}, svg), nodeLayer = el("g", {}, svg);
+for (const dbm of [-40, -60, -80]) {
+  el("circle", { class: "ring", r: rssiRadius(dbm) }, ringLayer);
+  el("text", { class: "ringlabel", x: rssiRadius(dbm) * 0.7071 + 3, y: rssiRadius(dbm) * 0.7071 + 10 }, ringLayer).textContent = dbm;
+}
+
+function positions() {
+  const list = [...state.peers.values()].sort((a, b) => a.node - b.node);
+  list.forEach((p, i) => {
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / list.length;
+    const r = rssiRadius(p.ema ?? RSSI_MIN);
+    p.x = r * Math.cos(a); p.y = r * Math.sin(a);
+  });
+  return list;
+}
+
+function renderMap() {
+  const now = Date.now() / 1000;
+  const list = positions();
+  linkLayer.replaceChildren(); nodeLayer.replaceChildren();
+  for (const p of list) {
+    const age = now - (p.last ?? 0), stale = p.gone || age > STALE_S;
+    const strength = (Math.max(RSSI_MIN, Math.min(RSSI_MAX, p.ema ?? RSSI_MIN)) - RSSI_MIN) / (RSSI_MAX - RSSI_MIN);
+    el("line", { x1: 0, y1: 0, x2: p.x, y2: p.y, stroke: p.color, "stroke-width": 1 + 3 * strength,
+                 "stroke-opacity": stale ? 0.12 : 0.25 + 0.5 * strength, "stroke-dasharray": p.gone ? "3 4" : "" }, linkLayer);
+    const g = el("g", { transform: `translate(${p.x},${p.y})`, opacity: p.gone ? 0.35 : stale ? 0.6 : 1, style: "cursor:pointer" }, nodeLayer);
+    el("circle", { r: hovered === p.node ? 11 : 9, fill: p.gone ? "none" : p.color, stroke: p.color, "stroke-width": 2 }, g);
+    const lx = p.x >= 0 ? 14 : -14, anchor = p.x >= 0 ? "start" : "end";
+    el("text", { x: lx, y: -1, "text-anchor": anchor }, g).textContent = short(p.node);
+    el("text", { x: lx, y: 11, "text-anchor": anchor, class: "sub" }, g).textContent = p.gone ? "left" : `${p.rssi} dBm · ${p.pattern ?? ""}`;
+    g.addEventListener("mouseenter", () => setHover(p.node));
+    g.addEventListener("mouseleave", () => setHover(null));
+  }
+  const g = el("g", {}, nodeLayer);
+  el("circle", { r: 16, style: "fill: var(--text)" }, g);
+  el("text", { y: 34, "text-anchor": "middle" }, g).textContent = state.self != null ? short(state.self) : "self";
+}
+
+function pulse(p) {
+  positions();
+  if (p.x == null) return;
+  el("circle", { class: "ping", cx: p.x, cy: p.y, r: 9, stroke: p.color }, fxLayer).addEventListener("animationend", ev => ev.target.remove());
+  el("line", { class: "flow", x1: p.x, y1: p.y, x2: 0, y2: 0, stroke: p.color }, fxLayer).addEventListener("animationend", ev => ev.target.remove());
+}
+
+let hovered = null;
+function setHover(node) { if (hovered === node) return; hovered = node; renderMap(); renderPeers(); drawChart(); }
+
+// ── Peer table ───────────────────────────────────────────────────────────────
+const tempoDiffers = p => p.beat != null && state.tempoMs != null && p.beat !== state.tempoMs;
+function renderPeers() {
+  const now = Date.now() / 1000;
+  const list = [...state.peers.values()].sort((a, b) => (a.gone - b.gone) || ((b.ema ?? -999) - (a.ema ?? -999)));
+  const rows = list.map(p => {
+    const age = p.last ? now - p.last : null;
+    const tr = document.createElement("tr");
+    tr.className = (p.gone ? "gone" : age > STALE_S ? "stale" : "") + (hovered === p.node ? " hl" : "");
+    const ciBehind = state.selfCi != null && p.ci != null && p.ci !== state.selfCi;
+    const verBehind = p.ver != null && p.ver < state.maxVer;
+    const cells = [
+      [`<span class="swatch" style="background:${p.color}"></span>${short(p.node)}`, "mono", p.node],
+      [p.ver ?? "", "num" + (verBehind ? " warn" : ""), verBehind ? "older firmware than another peer" : ""],
+      [p.pattern ?? "", ""],
+      [p.ci ?? "", "num" + (ciBehind ? " warn" : ""), ciBehind ? `differs from ours (${state.selfCi})` : ""],
+      [p.beat != null ? bpm(p.beat) || "—" : "", "num" + (tempoDiffers(p) ? " warn" : ""),
+       p.beat != null ? `ti=${p.ti}, interval ${p.beat} ms` + (tempoDiffers(p) ? " — differs from ours" : "") : ""],
+      [p.rssi ?? "", "num"],
+      [p.ema != null ? p.ema.toFixed(0) : "", "num"],
+      [p.nf ?? "", "num"],
+      [p.ch ?? "", "num"],
+      [p.pkts, "num"],
+      [age != null ? (age < 60 ? age.toFixed(0) + "s" : Math.floor(age / 60) + "m") : "", "num"],
+    ];
+    tr.innerHTML = cells.map(([v, cls, title]) => `<td class="${cls}"${title ? ` title="${title}"` : ""}>${v}</td>`).join("");
+    tr.addEventListener("mouseenter", () => setHover(p.node));
+    tr.addEventListener("mouseleave", () => setHover(null));
+    return tr;
+  });
+  $("peerrows").replaceChildren(...rows);
+  $("nopeers").style.display = rows.length ? "none" : "";
+}
+
+// ── Chart ────────────────────────────────────────────────────────────────────
+const canvas = $("chart"), ctx = canvas.getContext("2d");
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function drawChart() {
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const span = +$("window").value, now = Date.now() / 1000, t0 = now - span;
+  const L = 40, R = 12, T = 10, B = 22, yMin = -100, yMax = -20;
+  const X = t => L + (w - L - R) * (t - t0) / span, Y = v => T + (h - T - B) * (yMax - v) / (yMax - yMin);
+
+  ctx.font = "10px ui-monospace, Menlo, monospace"; ctx.fillStyle = css("--muted"); ctx.strokeStyle = css("--line"); ctx.lineWidth = 1;
+  for (let v = -100; v <= -20; v += 20) {
+    ctx.beginPath(); ctx.moveTo(L, Y(v)); ctx.lineTo(w - R, Y(v)); ctx.stroke();
+    ctx.fillText(v, 6, Y(v) + 3);
+  }
+  const step = span <= 120 ? 30 : span <= 600 ? 120 : span <= 1800 ? 300 : 1800;
+  for (let s = 0; s <= span; s += step) {
+    const label = s === 0 ? "now" : `-${s >= 60 ? s / 60 + "m" : s + "s"}`;
+    ctx.fillText(label, X(now - s) - (s === 0 ? 18 : 10), h - 6);
+  }
+
+  // Noise floor: all peers' nf readings as faint dots.
+  ctx.fillStyle = css("--muted");
+  ctx.globalAlpha = 0.35;
+  for (const p of state.peers.values())
+    for (const [t, , nf] of p.samples) if (t >= t0) ctx.fillRect(X(t) - 1, Y(nf) - 1, 2, 2);
+  ctx.globalAlpha = 1;
+
+  for (const p of state.peers.values()) {
+    const pts = p.samples.filter(s => s[0] >= t0);
+    if (!pts.length) continue;
+    ctx.strokeStyle = p.color; ctx.fillStyle = p.color;
+    ctx.globalAlpha = hovered == null || hovered === p.node ? 1 : 0.15;
+    ctx.lineWidth = hovered === p.node ? 2.5 : 1.5;
+    ctx.beginPath();
+    pts.forEach(([t, r], i) => {
+      // Break the line across gaps (missed heartbeats or a timeout).
+      if (i && t - pts[i - 1][0] > STALE_S) ctx.moveTo(X(t), Y(r)); else (i ? ctx.lineTo : ctx.moveTo).call(ctx, X(t), Y(r));
+    });
+    ctx.stroke();
+    for (const [t, r] of pts) { ctx.beginPath(); ctx.arc(X(t), Y(r), 2, 0, 7); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+
+  const legend = [...state.peers.values()].map(p =>
+    `<span><span class="swatch" style="background:${p.color}"></span>${short(p.node)}</span>`);
+  legend.push(`<span><span class="swatch" style="background:var(--muted);opacity:.5"></span>noise floor</span>`);
+  $("legend").innerHTML = legend.join("");
+}
+$("window").addEventListener("change", drawChart);
+window.addEventListener("resize", drawChart);
+
+// ── Header ───────────────────────────────────────────────────────────────────
+function renderHeader() {
+  const now = Date.now() / 1000;
+  state.rxTimes = state.rxTimes.filter(t => now - t < 60);
+  $("selfid").textContent = state.self != null ? short(state.self) : "—";
+  $("selfid").title = state.self ?? "";
+  $("selfver").textContent = state.selfVer != null ? "v" + state.selfVer : "";
+  $("selfpattern").textContent = state.selfPattern ?? "—";
+  $("selfci").textContent = state.selfCi ?? "—";
+  $("selftempo").textContent = state.tempoMs ? bpm(state.tempoMs) + " BPM" : state.tempoMs === 0 ? "off" : "—";
+  $("tapbadge").hidden = !state.tapMode;
+  $("peercount").textContent = [...state.peers.values()].filter(p => !p.gone && now - (p.last ?? 0) < STALE_S * 3).length;
+  $("rxrate").textContent = state.rxTimes.length;
+}
+
+function renderAll() { renderHeader(); renderMap(); renderPeers(); drawChart(); }
+setInterval(renderAll, 1000);
+
+// ── Theme ────────────────────────────────────────────────────────────────────
+try { const t = localStorage.getItem("meshviz-theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
+$("themebtn").addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === "dark"
+    : matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  try { localStorage.setItem("meshviz-theme", document.documentElement.dataset.theme); } catch {}
+  drawChart();
+});
+
+// ── Stream ───────────────────────────────────────────────────────────────────
+function connect() {
+  const es = new EventSource("/events");
+  es.addEventListener("backlog", m => {
+    state.peers.clear(); state.rxTimes = []; logLines.length = 0; $("eventlist").replaceChildren();
+    replaying = true;
+    for (const e of JSON.parse(m.data)) handle(e);
+    replaying = false;
+    renderLog(); renderAll();
+  });
+  es.addEventListener("event", m => {
+    const e = JSON.parse(m.data);
+    handle(e);
+    if (e.kind !== "log") renderAll();
+  });
+  es.onerror = () => {
+    $("statustext").textContent = "Lost connection to meshviz — retrying…";
+    $("statusdot").className = "dot err";
+  };
+}
+connect();
+renderAll();
+</script>
+</body>
+</html>

@@ -31,6 +31,10 @@ inline uint16_t lerp16by8(uint16_t a, uint16_t b, fract8 frac) {
 inline uint8_t scale8(uint8_t i, uint8_t sc) {
     return (uint8_t)(((uint16_t)i * (1 + (uint16_t)sc)) >> 8);
 }
+// Like scale8, but a non-zero input never scales to zero (FastLED semantics).
+inline uint8_t scale8_video(uint8_t i, uint8_t sc) {
+    return (uint8_t)(((uint16_t)i * sc >> 8) + ((i && sc) ? 1 : 0));
+}
 inline uint8_t qadd8(uint8_t i, uint8_t j) {
     uint16_t t = (uint16_t)i + j; return t > 255 ? 255 : (uint8_t)t;
 }
@@ -121,6 +125,11 @@ struct CRGB {
 
     CRGB  nscale8(uint8_t sc) const {
         return CRGB(scale8(r, sc), scale8(g, sc), scale8(b, sc));
+    }
+    // In place, like FastLED's.
+    CRGB& nscale8_video(uint8_t sc) {
+        r = scale8_video(r, sc); g = scale8_video(g, sc); b = scale8_video(b, sc);
+        return *this;
     }
     CRGB& operator+=(const CRGB& rhs) {
         r = qadd8(r, rhs.r); g = qadd8(g, rhs.g); b = qadd8(b, rhs.b);

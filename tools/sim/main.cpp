@@ -90,9 +90,9 @@ static void cursorHome() { printf("\033[H"); }
 struct SimScarf {
     PatternManager pm;
     Leds           leds;
+    uint8_t        stripBrightness = 255;
     NodeId         nodeId;
-    NodeFlash      flashes[kMaxNodeFlashes];
-    int            flashCount    = 0;
+    NodeFlashTable flashes;
     uint32_t       nextHeartbeat = 0;  // wall-clock ms when this scarf next "broadcasts"
 
     explicit SimScarf(int idx)
@@ -101,21 +101,6 @@ struct SimScarf {
         // Stagger initial heartbeats so they don't all fire at once.
         , nextHeartbeat((uint32_t)(wallMs() + idx * 1200))
     {}
-
-    // Record a heartbeat arrival from `senderId`.
-    void receiveHeartbeat(NodeId senderId, uint32_t now) {
-        for (int i = 0; i < flashCount; i++) {
-            if (flashes[i].id == senderId) { flashes[i].when = now; return; }
-        }
-        if (flashCount < kMaxNodeFlashes) {
-            flashes[flashCount++] = {senderId, now};
-        } else {
-            int oldest = 0;
-            for (int i = 1; i < kMaxNodeFlashes; i++)
-                if (flashes[i].when < flashes[oldest].when) oldest = i;
-            flashes[oldest] = {senderId, now};
-        }
-    }
 };
 
 // ── Main ──────────────────────────────────────────────────────────────────────
@@ -199,8 +184,8 @@ int main()
         // ── Simulate ───────────────────────────────────────────────────────────
         BeatInfo beat = tapTempo.beatInfo(now);
 
-        if (now - lastBlendMs >= 20) {
-            for (auto* s : scarves) s->pm.blendPalette();
+        if (now - lastBlendMs >= (TimeMs)kPaletteBlendRateMs) {
+            for (auto* s : scarves) s->pm.blendPalette(now);
             lastBlendMs = now;
         }
 
@@ -213,13 +198,12 @@ int main()
 
         // Simulate heartbeat exchanges: each scarf "broadcasts" to all others
         // at kHeartbeatIntervalMs, so the debug pattern has flash data to show.
-        constexpr uint32_t kHeartbeatIntervalMs = 5000;
         for (auto* sender : scarves) {
             if (now >= sender->nextHeartbeat) {
                 sender->nextHeartbeat = now + kHeartbeatIntervalMs;
                 for (auto* receiver : scarves) {
                     if (receiver != sender)
-                        receiver->receiveHeartbeat(sender->nodeId, now);
+                        receiver->flashes.record(sender->nodeId, now);
                 }
             }
         }
@@ -228,9 +212,9 @@ int main()
             NodeInfo nodeInfo;
             nodeInfo.nodeId     = s->nodeId;
             nodeInfo.lastPressId = lastPressId;
-            nodeInfo.flashes    = s->flashes;
-            nodeInfo.flashCount = s->flashCount;
-            s->pm.runCurrentPattern(s->leds, now, beat, nodeInfo);
+            nodeInfo.flashes    = s->flashes.entries;
+            nodeInfo.flashCount = s->flashes.count;
+            s->stripBrightness = s->pm.runCurrentPattern(s->leds, now, beat, nodeInfo);
         }
 
         // ── Render ─────────────────────────────────────────────────────────────
@@ -271,6 +255,7 @@ int main()
             printf("\033[90mS%d\033[0m ", si + 1);
             for (int li = 0; li < kNumLeds; ++li) {
                 CRGB c = scarves[si]->leds[li];
+                c.nscale8_video(scarves[si]->stripBrightness);
                 printLed(c.r, c.g, c.b);
             }
             printf(" \n");

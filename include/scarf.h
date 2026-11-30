@@ -1,18 +1,17 @@
 #pragma once
 
 #include "defines.h"
-#include "sync.h"
+#include "sync_controller.h"
+#include "builtin_led.h"
 #include "Mesh.h"
 #include "ObservableButton.h"
 #include "OtaManager.h"
 #include "patterns.h"
 #include "PatternManager.h"
-#include "tap_tempo.h"
 
 #include <TaskScheduler.h>
 #include <Arduino.h>
 #include <FastLED.h>
-#include <M5Stack.h>
 #include <Preferences.h>
 
 #include <memory>
@@ -32,9 +31,8 @@ std::unique_ptr<T> make_unique(Args&&... args)
     return std::unique_ptr<T>(new T(std::forward<Args>(args)...));
 }
 
-// Top-level coordinator. Wires together Mesh, ObservableButton, PatternManager,
-// and OtaManager. Call setup() once, then loop() or otaLoop() every iteration
-// depending on isInOtaMode().
+// Top-level coordinator: wires Mesh, button, patterns and OTA together. Call
+// setup() once, then loop() or otaLoop() every iteration per isInOtaMode().
 class Scarf
 {
 public:
@@ -44,53 +42,46 @@ public:
     void loop();
     void otaLoop();
 
-    bool           isInOtaMode()  const { return _otaManager && _otaManager->isActive(); }
-    Mesh::TimeMs   getTimeMsec()  const { return _timeMsec; }
+    bool isInOtaMode() const { return _otaManager && _otaManager->isActive(); }
 
 private:
-    void showLEDs();
-    void showBuiltInLED();
+    // Renders the current pattern; returns the strip brightness to show it at.
+    uint8_t showLEDs();
+    // The built-in LED's indicator colour for this frame.
+    CRGB builtInLedColor();
     void updateTime();
     void processEvent(const ObservableButton::Event& event);
 
     void sendMessage();
-    void blinkNumNodes();
+    void scheduleRebroadcast();
+    Rnd  recordLocalPress();
     void onNodeJoined(Mesh::NodeId nodeId);
     void onNodeLeft(Mesh::NodeId nodeId);
     void onReceived(const HeartbeatPacket& pkt);
-    void debugModeUpdate(const HeartbeatPacket& pkt);
 
     Mesh::TimeMs _timeMsec                  {0};
 
     ObservableButton _nextPatternButton;
-    Mesh::TimeMs     _lastSelfButtonPressMs {0};
-    Mesh::NodeId     _lastPressId           {0};  // node that last changed the pattern
-    bool             _onFlag        {false};
 
-    TapTempo _tapTempo;
-    bool     _tapTempoMode     {false};  // true = long-press entered tap-tempo input mode
-    bool     _newerVersionSeen {false};  // true if any peer has a higher firmware version
-    Rnd      _globalRandomizer {0};      // random seed broadcast with each pattern change
+    // Timed on local millis(), so a mesh clock jump can't cut it short.
+    FlashBurst _unknownPatternAlarm {kUnknownPatternFlashCount, kUnknownPatternFlashHalfPeriodMs};
 
-    NodeFlash _nodeFlashes[kMaxNodeFlashes] {};
-    int       _nodeFlashCount {0};
+    NodeFlashTable _nodeFlashes;
 
     Preferences _preferences;
 
     Task _taskSendMessage;
-    Task _blinkNoNodes;
     Task _taskLogMemory;
-    // Fires kBurstSyncCount times at kBurstSyncIntervalMs after a node joins,
-    // so the new peer converges pattern and clock quickly.
     Task _taskBurstSync;
+    Task _taskRebroadcast;
 
-    ChangeIndex _changeIndex {0};
+    SyncController _sync;
 
     Leds _ledsReal;
     Leds _builtinLED;
-    // Pointer to the built-in LED's FastLED controller so we can re-show it at
-    // full brightness after FastLED.show() applies global power scaling.
+    // The built-in LED is sent on its own, outside the strip's frame (see loop).
     CLEDController* _builtinLedController {nullptr};
+    CLEDController* _stripController      {nullptr};
 
     Scheduler _userScheduler;
 

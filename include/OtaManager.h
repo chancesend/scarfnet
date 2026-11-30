@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Arduino.h>
 #include <FastLED.h>
 #include <functional>
 #include <memory>
@@ -17,9 +18,11 @@ namespace Scarfnet
 // Modes:
 //   Receiver (yellow blink): default on boot-trigger entry. Periodically scans
 //     for a server AP and downloads firmware if a newer version is found.
-//   Server (purple blink): entered by holding the button 10 s while in receiver
-//     mode. Starts a WiFi AP and HTTP server that serves the running firmware
-//     binary to receiver scarves.
+//     Also entered automatically after a normal-mode scarf finds a newer
+//     server (see autoUpdateTick); then it gives up after kOtaAutoTimeoutMs.
+//   Server (purple blink): entered by holding the button kOtaHoldMs while in receiver
+//     mode. Starts a WiFi AP on the ESP-NOW channel and an HTTP server that serves the
+//     running firmware binary to receiver scarves.
 class OtaManager
 {
 public:
@@ -30,30 +33,34 @@ public:
     OtaManager(int buttonPin, LedSetter ledSetter);
     ~OtaManager(); // defined in .cpp where WebServer is complete
 
-    // Called once at boot (before mesh init). Returns true if OTA mode was
-    // triggered (button held 10 s); false if button was released early.
+    // Called once at boot, before mesh init. Returns true if OTA mode was
+    // triggered by the button hold or a pending auto-update.
     bool checkBootTrigger();
 
     // Must be called every loop iteration while in OTA mode (normal mesh loop is skipped).
     void loop();
 
-    // Returns true after checkBootTrigger() confirmed OTA mode.
+    // Call every loop iteration in normal mode. While a peer on newer firmware
+    // has been seen, periodically runs a non-blocking scan of the ESP-NOW
+    // channel for an OTA server; if one is newer than us, restarts into
+    // receiver mode to update. Backs off after failed attempts (ota_auto.h).
+    void autoUpdateTick(bool newerPeerSeen);
+
     bool isActive() const { return _active; }
-    // Returns the current OTA sub-mode (receiver or server).
-    Mode getMode()  const { return _mode; }
 
 private:
     // --- LED helpers ---
-    void strobe(CRGB color, int count, int onMs, int offMs);
+    void strobe(CRGB color, int count, uint32_t halfPeriodMs);
 
     // --- Server ---
     void enterServerMode();
-    bool computeFirmwareInfo(); // populates _firmwareSize and _firmwareMd5
+    bool computeFirmwareInfo();
     void handleInfoRequest();
     void handleFirmwareRequest();
     void serverLoop();
 
     // --- Receiver ---
+    bool fail();  // LED off, disconnect, return false
     void receiverLoop();
     bool attemptDownload(const String& serverSsid);
     bool connectToServer(const String& ssid);
@@ -82,6 +89,13 @@ private:
 
     // Receiver state
     uint32_t    _lastScanMs {0};
+    bool        _autoMode    {false};  // entered via auto-update, not the button
+    uint32_t    _autoStartMs {0};
+
+    // Normal-mode auto-update scan state
+    bool        _autoScanRunning {false};
+    bool        _backoffLogged   {false};
+    uint32_t    _lastAutoScanMs  {0};
 };
 
 } // namespace Scarfnet

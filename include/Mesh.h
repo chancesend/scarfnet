@@ -2,41 +2,34 @@
 
 #include "defines.h"
 
-#ifdef SCARFNET_EMBEDDED
+#if SCARFNET_EMBEDDED
 
 #include <esp_now.h>
 #include <freertos/portmacro.h>
 #include <functional>
 #include <cstdint>
 
-#include "config.h"           // kDefaultScarfNetId
-#include "mesh_types.h"       // NodeId, TimeMs, ScarfNetId
-#include "sync.h"             // ChangeIndex
-#include "clock_sync.h"       // ClockSync
-#include "heartbeat_packet.h" // HeartbeatPacket
-#include "heartbeat_framer.h" // HeartbeatFramer
-#include "node_tracker.h"     // NodeTracker
+#include "config.h"
+#include "mesh_types.h"
+#include "clock_sync.h"
+#include "heartbeat_packet.h"
+#include "heartbeat_framer.h"
+#include "node_tracker.h"
+#include "rx_queue.h"
+#include "delay_gate.h"
 #include "log.h"
 
 namespace Scarfnet {
 
 // ── Mesh class ───────────────────────────────────────────────────────────────
 
-// Connectionless mesh over ESP-NOW broadcast. Each node broadcasts heartbeats
-// to FF:FF:FF:FF:FF:FF every kHeartbeatIntervalMs. Join/leave events are
-// synthesised from the heartbeat stream via timeout tracking.
-//
-// Transport concerns are delegated to standalone units:
-//   NodeTracker     — peer map, join/leave synthesis  (include/node_tracker.h)
-//   ClockSync       — EMA clock offset                (include/clock_sync.h)
-//   HeartbeatFramer — packet encode/decode            (include/heartbeat_framer.h)
+// Connectionless mesh over ESP-NOW broadcast. Join/leave events are synthesised
+// from the heartbeat stream by timeout. Peer tracking, clock sync and framing
+// live in the hardware-free NodeTracker, ClockSync and HeartbeatFramer.
 class Mesh {
 public:
-    // Re-exported so Mesh::TimeMs / Mesh::NodeId / Mesh::ChangeIndex remain
-    // valid access paths for callers that already use those qualified names.
     using TimeMs      = Scarfnet::TimeMs;
     using NodeId      = Scarfnet::NodeId;
-    using ChangeIndex = Scarfnet::ChangeIndex;
 
     using ReceivedCb  = std::function<void(const HeartbeatPacket&)>;
     using NodeCb      = std::function<void(NodeId)>;
@@ -52,14 +45,16 @@ public:
     // Node ID derived from the last 4 bytes of this device's MAC address.
     NodeId nodeId()    const { return _nodeId; }
 
-    // Synchronized millisecond clock: millis() + EMA-smoothed peer-offset.
-    // Converges across the fleet as heartbeats exchange currentTimeMs values.
+    // Network clock, converged across the fleet from heartbeat timestamps.
     TimeMs timeMs()    const;
+    // Mesh time corresponding to an earlier local millis() reading.
+    TimeMs timeMsAt(TimeMs localMs) const { return _clock.timeMs(localMs); }
+    // Rate-discipline correction currently applied, in ppm (see clock_sync.h).
+    int rateCorrectionPpm() const { return (int)lroundf(_clock.rateCorrection * 1e6f); }
 
     // Number of peer nodes currently tracked (excludes self).
     size_t nodeCount() const { return _tracker.count(); }
 
-    // Broadcast a heartbeat packet to all ESP-NOW peers on kEspNowChannel.
     void broadcast(const HeartbeatPacket& pkt);
 
     // Register callbacks. Each fires on the loop() task (not the WiFi task).
@@ -67,40 +62,50 @@ public:
     void onNodeJoined(NodeCb cb)     { _joinedCb   = std::move(cb); }
     void onNodeLeft(NodeCb cb)       { _leftCb     = std::move(cb); }
 
-    // Override the logical network ID (default: kDefaultScarfNetId from config.h).
-    // Call at startup after loading from Preferences to join a specific ScarfNet.
+    // Join a ScarfNet other than kDefaultScarfNetId.
     void setScarfNetId(ScarfNetId id) { _scarfNetId = id; }
 
 private:
     // ESP-NOW recv callback — runs on the WiFi task; enqueues to ring buffer.
-    static void espNowRecvCb(const uint8_t* mac, const uint8_t* data, int len);
+    static void espNowRecvCb(const esp_now_recv_info_t* info, const uint8_t* data, int len);
+    // Radio metadata for one received packet.
+    struct RxSignal {
+        int8_t  rssiDbm;
+        int8_t  noiseFloorDbm;
+        uint8_t channel;
+        int64_t arrivalUs;  // esp_timer_get_time() in the receive callback, before any queueing
+    };
     // Processes one received packet on the loop task.
-    void handleReceived(const uint8_t* mac, const uint8_t* data, int len);
-    // Update EMA clock offset from a peer's reported time, with logging.
-    void updateClock(TimeMs pktCurrentTimeMs);
+    void handleReceived(const uint8_t* mac, const uint8_t* data, int len, const RxSignal& signal);
+    // Feed a peer's timestamp to the clock estimate, with logging.
+    void updateClock(TimeMs pktCurrentTimeMs, int64_t arrivalUs);
 
     static NodeId macToNodeId(const uint8_t* mac);
 
     NodeId      _nodeId     = 0;
     ScarfNetId  _scarfNetId = kDefaultScarfNetId;
-    ClockSync   _clock;    // EMA clock offset
-    NodeTracker _tracker;  // peer map + join/leave synthesis
+    ClockSync   _clock;
+    NodeTracker _tracker;
+    DelayGate   _delayGate;
 
     ReceivedCb _receivedCb;
     NodeCb     _joinedCb;
     NodeCb     _leftCb;
 
-    // Ring buffer: espNowRecvCb (WiFi task) writes; update() (loop task) reads.
-    static constexpr int kRxQueueSize = 8;
-    struct RxEntry {
-        uint8_t mac[6];
-        uint8_t data[250];
-        int     len;
+    // espNowRecvCb (WiFi task) pushes; update() (loop task) pops.
+    struct PortMuxLock {
+        portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+        void lock()   { portENTER_CRITICAL(&mux); }
+        void unlock() { portEXIT_CRITICAL(&mux); }
     };
-    portMUX_TYPE _rxMux;
-    RxEntry      _rxQueue[kRxQueueSize];
-    int          _rxHead = 0;  // next write index (WiFi task)
-    int          _rxTail = 0;  // next read index  (loop task)
+    struct RxEntry {
+        uint8_t  mac[6];
+        uint8_t  data[HeartbeatFramer::kMaxWireLen];
+        int      len;
+        RxSignal signal;
+    };
+    static constexpr size_t kRxQueueSize = 16;
+    RxQueue<RxEntry, kRxQueueSize, PortMuxLock> _rxQueue;
 };
 
 } // namespace Scarfnet

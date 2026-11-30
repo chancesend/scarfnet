@@ -1,7 +1,9 @@
 .pio
-.vscode/launch.json
-.vscode/c_cpp_properties.json
-.vscode/extensions.json
+logs
+tools/sim/build
 .DS_Store
-include/login.h
-logs/*
+.continue/
+.vscode/
+login.h
+tools/sim/scarfnet-sim
+__pycache__/

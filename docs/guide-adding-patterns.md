@@ -6,13 +6,15 @@ This covers everything needed to add a pattern from scratch. Four touch points t
 
 ## What a pattern is
 
-A pattern is a function called periodically (timed via `kLedRefreshRateMs`) that writes LED colors into the LED array. Pattern render functions live in `src/patterns/<name>.cpp`; their declarations are in `include/patterns.h`; the registry (`getPatternList`) lives in `src/patterns.cpp`.
+A pattern is a function that writes LED colors into the LED array. It renders every strip refresh (`kLedRefreshRateMs`), or, if it builds on its previous frame, on a fixed `kPatternStepMs` grid of the shared clock (see Step 3). Pattern render functions live in `src/patterns/<name>.cpp`; their declarations are in `include/patterns.h`; the registry (`getPatternList`) lives in `src/patterns.cpp`.
 
 The lambda signature (registered in `getPatternList`):
 
 ```cpp
-[](Leds& leds, const PatternContext& ctx) { ... }
+[](Leds& leds, const PatternContext& ctx, uint8_t& stripBrightness) { ... }
 ```
+
+`stripBrightness` arrives as 255. A pattern that dims the whole strip evenly (like `breathe`) can keep its colors at full brightness and set this instead: it becomes FastLED's global brightness, which is dithered between 8-bit steps, so slow fades stay smooth. Most patterns ignore it.
 
 `PatternContext` bundles all inputs a pattern needs:
 
@@ -167,18 +169,15 @@ void myPattern(Leds& leds, int32_t timeMs, const CRGBPalette16& palette,
 - **`ColorFromPalette(palette, index, brightness, blendType)`** — standard FastLED palette lookup.
 - **`quadwave8(x)`** — smooth quadratic wave 0→255→0 over a 0–255 input. Good for bounce/cylon effects.
 
-### Static variables — use with care
+### Stateless vs. stepped
 
-Some patterns (`pride`, `colorwaves`) use `static` variables to track inter-frame state. These work fine at runtime but **break unit tests** and can cause visual glitches when patterns switch because statics persist. Prefer deriving state from `timeMs` directly (stateless design) when possible.
+Prefer deriving everything from `timeMs` (stateless): the pattern then renders every refresh and looks the same at any refresh rate.
 
 ```cpp
-// Stateless (preferred): position derived from timeMs
-int pos = (timeMs / 10) % kNumLeds;
-
-// Stateful (only use if truly necessary):
-static uint16_t accumulator = 0;
-accumulator += deltaMs;  // requires tracking lastMs as another static
+int pos = (timeMs / 10) % kNumLeds;  // stateless: position derived from timeMs
 ```
+
+A pattern that builds on its previous frame — `fadeToBlackBy` trails, blending into the last frame (`nblend`), random pops each frame — would run faster at a faster refresh rate. Register it `kStepped` (Step 3) and it advances once per `kPatternStepMs` instead, with its own persistent frame. Don't use `static` state: each pattern's frame is the place for inter-frame state.
 
 ---
 
@@ -198,10 +197,15 @@ Only the render function is declared here — not the lambda. The lambda lives e
 The lambda converts `ctx.rnd` / `ctx.localRnd` into named, typed parameters via `rndRange`, then calls the render function.
 
 ```cpp
-patterns.push_back({"myPattern", [](Leds& leds, const PatternContext& ctx) {
+patterns.push_back({"myPattern", [](Leds& leds, const PatternContext& ctx, uint8_t& stripBrightness) {
     int speed = rndRange(ctx.rnd, 10, 60);  // shared across fleet — same on all scarves
     myPattern(leds, ctx.timeMs, ctx.palette, ctx.beat, speed);
 }});
+
+// A pattern that builds on its previous frame:
+patterns.push_back({"myTrails", [](Leds& leds, const PatternContext& ctx, uint8_t& stripBrightness) {
+    myTrails(leds, ctx.timeMs, ctx.palette);
+}, kStepped});
 ```
 
 Use `ctx.rnd` for parameters that should match across the fleet (same seed → same variation). Use `ctx.localRnd` for parameters that should differ independently per device (grain, phase, spatial offset).
@@ -212,10 +216,10 @@ The string name (e.g. `"myPattern"`) is what broadcasts over the mesh and what `
 
 ## Step 4 — Verify
 
-1. Build: `pio run -e m5stack-atom-lite`
+1. Build and test: `pio run -e m5stack-atom-lite`, `pio test -e native`. `test/test_scarfnet/pattern_timing/` renders every registered pattern: if yours isn't `kStepped` but depends on its previous frame or random numbers, the stateless test fails and names it.
 2. Run in simulator first: `cd tools/sim && make run` — use `SPACE` to cycle to the new pattern, `T` to tap tempo.
 3. Flash and confirm animation runs smoothly solo.
-4. With a second scarf, press the button and confirm the pattern name propagates within a heartbeat interval (5s).
+4. With a second scarf, press the button and confirm the pattern name propagates within a heartbeat interval (`kHeartbeatIntervalMs`).
 5. Verify `rnd` produces noticeable variations of the main pattern and palette.
 
 ---
@@ -227,7 +231,7 @@ The string name (e.g. `"myPattern"`) is what broadcasts over the mesh and what `
 - [ ] `rndRange(ctx.rnd, ...)` drives at least one visible parameter difference across the fleet
 - [ ] Pattern name ≤ 31 chars
 - [ ] No `delay()` or blocking calls inside the render function
-- [ ] If using `static` state: confirm it resets gracefully when the pattern is re-entered after a switch
+- [ ] Builds on its previous frame? Registered `kStepped` (the pattern_timing tests check this)
 
 ---
 
@@ -247,3 +251,4 @@ The string name (e.g. `"myPattern"`) is what broadcasts over the mesh and what `
 | `dance` | Beat-primary radial flash with locally-random center; cylon underlay; phrase events |
 | `generative` | Slow macro-vibe signals drive multiple simultaneous effects |
 | `digital` | Falling-code columns; beat-synced |
+| `beat` | Tap-tempo step sequencer: beat, bar and phrase events; slow breathing fallback without a tempo |

@@ -1,15 +1,20 @@
 #include "scarf.h"
 
 #include "config.h"
+#include "version.h"
 #include "defines.h"
 #include "patterns.h"
 #include "palettes.h"
 #include "log.h"
-#include "sync.h"
+#include "sync_state.h"
+#include "builtin_led.h"
+#include "heartbeat_builder.h"
 
 namespace Scarfnet
 {
 
+// Persisted in NVS under the "scarfNet" namespace and survives USB/OTA firmware
+// updates. Renaming the key or namespace silently resets every scarf's LED type.
 static const char* const kLedTypeString = "ledType";
 
 Scarf::Scarf() :
@@ -24,6 +29,8 @@ Scarf::Scarf() :
                 ESP.getFreeHeap(), ESP.getMinFreeHeap());
         }),
     _taskBurstSync(kBurstSyncIntervalMs, TASK_ONCE,
+        [this]() { sendMessage(); }),
+    _taskRebroadcast(0, TASK_ONCE,
         [this]() { sendMessage(); })
 {
     Scarfnet::log("Scarf::Scarf()");
@@ -31,104 +38,99 @@ Scarf::Scarf() :
 
 void Scarf::sendMessage()
 {
-    HeartbeatPacket pkt = {};
-    pkt.id               = _mesh->nodeId();
-    pkt.version          = kScarfVersion;
-    pkt.currentTimeMs    = _mesh->timeMs();
-    pkt.lastPressMs      = _lastSelfButtonPressMs;
-    pkt.lastPressId      = _lastPressId;
-    pkt.changeIndex      = _changeIndex;
-    pkt.globalRandomizer = _globalRandomizer;
-    pkt.beatIntervalMs = _tapTempo.beatIntervalMs();
-    pkt.beatPhaseMs    = _tapTempo.beatPhaseMs(pkt.currentTimeMs);
-
-    const auto& patternName = _patternManager->getCurrentPattern();
-    size_t copyLen = patternName.size() < sizeof(pkt.pattern) - 1
-                     ? patternName.size()
-                     : sizeof(pkt.pattern) - 1;
-    memcpy(pkt.pattern, patternName.c_str(), copyLen);
-    pkt.pattern[copyLen] = '\0';
-
+    HeartbeatPacket pkt = buildHeartbeat(_mesh->nodeId(), _mesh->timeMs(), _sync.state(),
+                                         _patternManager->getCurrentPattern(), _sync.tempo());
     _mesh->broadcast(pkt);
 
     // Jitter the next interval so nodes on identical boot schedules drift apart.
-    int32_t jitter = (int32_t)random(kHeartbeatJitterMs * 2 + 1) - (int32_t)kHeartbeatJitterMs;
+    TimeDiffMs jitter = (TimeDiffMs)random(kHeartbeatJitterMs * 2 + 1) - (TimeDiffMs)kHeartbeatJitterMs;
     _taskSendMessage.setInterval(kHeartbeatIntervalMs + jitter);
-    Scarfnet::log("[SND] id=%u pattern=%s ci=%u time=%u rnd=%u ver=%u",
-                  pkt.id, pkt.pattern, pkt.changeIndex, pkt.currentTimeMs,
-                  pkt.globalRandomizer, pkt.version);
+    // This scarf's own state, once per heartbeat, so a monitor that attaches
+    // mid-session (without resetting the scarf) has it within seconds.
+    Scarfnet::log("[MESH][TX] node=%u ver=%u pattern=%s ci=%u ti=%u beat=%u tap=%d peers=%u heap=%u mesh=%u rate=%dppm",
+                  pkt.id, pkt.version, pkt.pattern, pkt.changeIndex, pkt.tempoIndex,
+                  pkt.beatIntervalMs, (int)_sync.tempo().tapMode, (unsigned)_mesh->nodeCount(),
+                  (unsigned)ESP.getFreeHeap(), pkt.currentTimeMs, _mesh->rateCorrectionPpm());
+    if (kVerboseLogging)
+        Scarfnet::log("[SND] id=%u pattern=%s ci=%u time=%u rnd=%u ti=%u beat=%u/%u ver=%u",
+                      pkt.id, pkt.pattern, pkt.changeIndex, pkt.currentTimeMs,
+                      pkt.globalRandomizer, pkt.tempoIndex, pkt.beatIntervalMs, pkt.beatPhaseMs,
+                      pkt.version);
 }
 
 void Scarf::onNodeJoined(Mesh::NodeId nodeId)
 {
     Scarfnet::log("[SCARF] node %u joined (%u peers)", nodeId, (unsigned)_mesh->nodeCount());
-    _blinkNoNodes.setIterations((int)_mesh->nodeCount() * 2);
-    TimeMs msToNextSync = kNodeBlinkPeriodMs - (_mesh->timeMs() % kNodeBlinkPeriodMs);
-    _blinkNoNodes.enableDelayed(msToNextSync);
-
-    // Burst sync so the joining node converges pattern and clock quickly.
     _taskBurstSync.setIterations(kBurstSyncCount);
-    _taskBurstSync.enableDelayed(kBurstSyncIntervalMs);
+    _taskBurstSync.enableDelayed(kBurstSyncIntervalMs + (unsigned long)random(kBurstSyncJitterMs + 1));
 }
 
 void Scarf::onNodeLeft(Mesh::NodeId nodeId)
 {
     Scarfnet::log("[SCARF] node %u left (%u peers)", nodeId, (unsigned)_mesh->nodeCount());
-    _blinkNoNodes.setIterations((int)_mesh->nodeCount() * 2);
 }
 
-void Scarf::debugModeUpdate(const HeartbeatPacket& pkt) {
-    // Record this heartbeat for the debug pattern flash effect.
-    // Find existing entry for this node and update it, or add/replace.
-    bool found = false;
-    for (int i = 0; i < _nodeFlashCount; i++) {
-        if (_nodeFlashes[i].id == pkt.id) {
-            _nodeFlashes[i].when = _timeMsec;
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
-        if (_nodeFlashCount < kMaxNodeFlashes) {
-            _nodeFlashes[_nodeFlashCount++] = {pkt.id, _timeMsec};
-        } else {
-            // Replace oldest entry.
-            int oldest = 0;
-            for (int i = 1; i < kMaxNodeFlashes; i++)
-                if (_nodeFlashes[i].when < _nodeFlashes[oldest].when) oldest = i;
-            _nodeFlashes[oldest] = {pkt.id, _timeMsec};
-        }
-    }
+// Push a freshly accepted state onward without waiting for the next heartbeat.
+void Scarf::scheduleRebroadcast()
+{
+    _taskRebroadcast.restartDelayed((unsigned long)random(kRebroadcastJitterMs + 1));
 }
 
 void Scarf::onReceived(const HeartbeatPacket& pkt)
 {
-    if (pkt.version > kScarfVersion)
-        _newerVersionSeen = true;
+    _nodeFlashes.record(pkt.id, _timeMsec);
 
-    this->debugModeUpdate(pkt);
+    const std::string currentPattern = _patternManager->getCurrentPattern();
+    const auto r = _sync.receive(pkt, currentPattern.c_str(), [this](const char* pattern, Rnd randomizer) {
+        return _patternManager->changePatternFromString(pattern, randomizer);
+    });
+    const SyncState& local = _sync.state();
 
-    // Sync beat info from any scarf that has an active tap-tempo.
-    // Don't overwrite our own if we're the one tapping.
-    // This must happen before the shouldAcceptUpdate guard — beat info flows
-    // independently of pattern changes and must update on every heartbeat.
-    if (pkt.beatIntervalMs != 0 && !_tapTempoMode) {
-        _tapTempo.setFromPacket(pkt.beatIntervalMs, pkt.currentTimeMs, pkt.beatPhaseMs);
-    } else if (pkt.beatIntervalMs == 0 && !_tapTempoMode) {
-        _tapTempo.reset();
+    switch (r.tempo) {
+        case TempoSync::Result::Ignored:
+            break;
+        case TempoSync::Result::TakenOver:
+            Scarfnet::log("[SCARF][TEMPO] node %u took over tap-tempo (ti=%u interval=%u) — leaving tap mode",
+                          pkt.id, pkt.tempoIndex, pkt.beatIntervalMs);
+            break;
+        case TempoSync::Result::Adopted:
+            Scarfnet::log("[SCARF][TEMPO] adopting ti=%u interval=%u from node %u",
+                          pkt.tempoIndex, pkt.beatIntervalMs, pkt.id);
+            break;
+        case TempoSync::Result::Realigned: {
+            TimeDiffMs shift = _sync.tempo().lastRealignMs;
+            if (kVerboseLogging || shift >= kBeatRealignLogMs || shift <= -kBeatRealignLogMs)
+                Scarfnet::log("[SCARF][TEMPO] realigned beat %+dms toward node %u", (int)shift, pkt.id);
+            break;
+        }
     }
 
-    if (!shouldAcceptUpdate(pkt.changeIndex, _changeIndex))
-        return;
+    switch (r.decision) {
+        case UpdateDecision::Ignore:
+            break;
+        case UpdateDecision::RejectDiffering:
+            Scarfnet::log("[SCARF][RCV] STUCK? rejected differing pattern=%s from node %u — "
+                          "incoming (ci=%u rnd=%u by=%u) not newer than local "
+                          "(ci=%u rnd=%u by=%u pattern=%s)",
+                          pkt.pattern, pkt.id,
+                          pkt.changeIndex, pkt.globalRandomizer, pkt.lastPressId,
+                          local.changeIndex, local.randomizer, local.lastPressId,
+                          currentPattern.c_str());
+            break;
+        case UpdateDecision::Accept:
+            if (r.unknownPattern) {
+                Scarfnet::log("[SCARF][RCV] REJECTED unknown pattern=%s from node %u ver=%u (ours ver=%u)",
+                              pkt.pattern, pkt.id, pkt.version, kScarfVersion);
+                _unknownPatternAlarm.trigger(millis());
+            } else {
+                Scarfnet::log("[SCARF][RCV] accepted pattern=%s randomizer=%u ci=%u from node %u",
+                              pkt.pattern, pkt.globalRandomizer, pkt.changeIndex, pkt.id);
+            }
+            break;
+    }
 
-    Scarfnet::log("[SCARF][RCV] accepting pattern=%s randomizer=%u ci=%u from node %u",
-                  pkt.pattern, pkt.globalRandomizer, pkt.changeIndex, pkt.id);
-    if (!_patternManager->changePatternFromString(pkt.pattern, pkt.globalRandomizer))
-        return;  // unknown pattern — don't advance change index or last-press timestamp
-
-    _changeIndex            = rolloverGuard(pkt.changeIndex);
-    _lastSelfButtonPressMs  = rolloverGuard(pkt.lastPressMs);
-    _lastPressId            = pkt.lastPressId;
+    if (r.rebroadcast)
+        scheduleRebroadcast();
 }
 
 void Scarf::setup()
@@ -171,18 +173,21 @@ void Scarf::setup()
     _ledsReal.resize(kNumLeds);
     switch (ledType) {
         case kLedType_Adafruit:
-            FastLED.addLeds<ADAFRUIT, kLedPin>(_ledsReal.data(), _ledsReal.size());
+            _stripController = &FastLED.addLeds<ADAFRUIT, kLedPin>(_ledsReal.data(), _ledsReal.size());
             break;
         case kLedType_Bike:
-            FastLED.addLeds<BIKE, kLedPin>(_ledsReal.data(), _ledsReal.size());
+            _stripController = &FastLED.addLeds<BIKE, kLedPin>(_ledsReal.data(), _ledsReal.size());
             break;
         case kLedType_Amazon:
         default:
-            FastLED.addLeds<AMAZON, kLedPin>(_ledsReal.data(), _ledsReal.size());
+            _stripController = &FastLED.addLeds<AMAZON, kLedPin>(_ledsReal.data(), _ledsReal.size());
             break;
     }
 
-    FastLED.setMaxPowerInMilliWatts(500);
+    FastLED.setMaxPowerInMilliWatts(kBoardPowerLimitMw);
+    // From here on the built-in LED is sent separately (see loop), so its
+    // indicator never takes power budget from the strip.
+    _builtinLedController->setEnabled(false);
 
     _userScheduler.addTask(_taskSendMessage);
     _taskSendMessage.enable();
@@ -191,13 +196,22 @@ void Scarf::setup()
     _taskLogMemory.enable();
 
     _userScheduler.addTask(_taskBurstSync);
+    _userScheduler.addTask(_taskRebroadcast);
 
-    _blinkNoNodes.set(kNodeBlinkPeriodMs, 0,
-                      [this]() { blinkNumNodes(); });
-    _userScheduler.addTask(_blinkNoNodes);
-
-    randomSeed(micros());
+    // FastLED's generator starts identically on every board; seed it now that
+    // the radio is on and esp_random() draws real entropy.
+    random16_set_seed((uint16_t)esp_random());
     Scarfnet::log("Scarf::setup() done");
+}
+
+// A local press that changes the look: claim the next change index with a
+// fresh randomizer. Returns the randomizer to apply.
+Rnd Scarf::recordLocalPress()
+{
+    Rnd randomizer = (Rnd)esp_random();
+    _sync.localPress(_mesh->timeMs(), _mesh->nodeId(), randomizer);
+    Scarfnet::log("[SCARF] local press → randomizer=%u ci=%u", randomizer, _sync.state().changeIndex);
+    return randomizer;
 }
 
 void Scarf::processEvent(const ObservableButton::Event& event)
@@ -206,25 +220,21 @@ void Scarf::processEvent(const ObservableButton::Event& event)
     {
         case ObservableButton::Event::eDown:
         {
-            if (_tapTempoMode) {
-                _tapTempo.tap(_mesh->timeMs());
-                Scarfnet::log("eDown (tap-tempo) interval=%ums active=%d",
-                    _tapTempo.beatIntervalMs(), (int)_tapTempo.isActive());
+            if (_sync.tempo().tapMode) {
+                const uint32_t downMs = _nextPatternButton.lastDownMs();
+                _sync.tap(downMs, _mesh->timeMsAt(downMs));
+                const TempoSync& t = _sync.tempo();
+                Scarfnet::log("eDown (tap-tempo) interval=%ums active=%d ti=%u early=%ums",
+                    t.tempo.beatIntervalMs(), (int)t.tempo.isActive(), t.index,
+                    (unsigned)(millis() - downMs));
                 _taskSendMessage.forceNextIteration();
             }
             break;
         }
         case ObservableButton::Event::ePress:
         {
-            if (!_tapTempoMode) {
-                _lastSelfButtonPressMs = _mesh->timeMs();
-                _lastPressId      = _mesh->nodeId();
-                _globalRandomizer = (Rnd)random();
-                _patternManager->incrementPattern(_globalRandomizer);
-                _changeIndex += 1;
-                Scarfnet::log("ePress → pattern=%s randomizer=%u ci=%u",
-                    _patternManager->getCurrentPattern().c_str(),
-                    _globalRandomizer, _changeIndex);
+            if (!_sync.tempo().tapMode) {
+                _patternManager->incrementPattern(recordLocalPress());
                 _taskSendMessage.forceNextIteration();
             }
             break;
@@ -232,19 +242,11 @@ void Scarf::processEvent(const ObservableButton::Event& event)
         case ObservableButton::Event::eLongPress:
         {
             if (kTapTempoOnLongPress) {
-                _tapTempoMode = !_tapTempoMode;
-                if (!_tapTempoMode) _tapTempo.reset();
-                Scarfnet::log("eLongPress → tap-tempo %s", _tapTempoMode ? "ON" : "OFF");
+                _sync.toggleTapMode();
+                Scarfnet::log("eLongPress → tap-tempo %s ti=%u",
+                    _sync.tempo().tapMode ? "ON" : "OFF", _sync.tempo().index);
             } else {
-                // Original behaviour: same pattern, new randomizer.
-                _lastSelfButtonPressMs = _mesh->timeMs();
-                _lastPressId      = _mesh->nodeId();
-                _globalRandomizer = (Rnd)random();
-                _patternManager->samePatternDifferentRandomizer(_globalRandomizer);
-                _changeIndex += 1;
-                Scarfnet::log("eLongPress → pattern=%s randomizer=%u ci=%u",
-                    _patternManager->getCurrentPattern().c_str(),
-                    _globalRandomizer, _changeIndex);
+                _patternManager->samePatternDifferentRandomizer(recordLocalPress());
             }
             _taskSendMessage.forceNextIteration();
             break;
@@ -255,7 +257,7 @@ void Scarf::processEvent(const ObservableButton::Event& event)
             ledType = (ledType + 1) % kLedType_Count;
             _preferences.putInt(kLedTypeString, ledType);
             Scarfnet::log("eExtraLongPress — LED type → %i, restarting", ledType);
-            delay(1000);
+            delay(kLedTypeRestartDelayMs);
             ESP.restart();
             break;
         }
@@ -267,16 +269,26 @@ void Scarf::loop()
     _userScheduler.execute();
     _mesh->update();
     updateTime();
+    _otaManager->autoUpdateTick(_sync.newerVersionSeen());
 
     EVERY_N_MILLISECONDS(kLedRefreshRateMs)
     {
-        showLEDs();
-        showBuiltInLED();
-        FastLED.show();
-        // FastLED.show() applies global power scaling to all controllers, which
-        // dims the built-in LED along with the external strip. Re-show the built-in
-        // LED immediately at full brightness so it's excluded from current limiting.
-        _builtinLedController->showLeds(128);
+        const uint8_t stripBrightness = showLEDs();
+        // FastLED switches dithering off whenever its measured frame rate is
+        // under 100 fps (including at startup, when it reads 0) and never
+        // switches it back on; turn it back on once we're refreshing fast enough.
+        if (FastLED.getFPS() >= FL_DITHER_ENABLE_MIN_REFRESH_HZ && _stripController->getDither() != BINARY_DITHER)
+            _stripController->setDither(BINARY_DITHER);
+        // FastLED's power limiter totals every controller, so a lit built-in LED
+        // would dim the strip. Keep it black (dark current only) and disabled
+        // (not sent) through the strip's frame, then send it on its own.
+        for (auto& led : _builtinLED) led = CRGB::Black;
+        FastLED.show(stripBrightness);  // power limiter and dithering apply on top
+        const CRGB indicator = builtInLedColor();
+        for (auto& led : _builtinLED) led = indicator;
+        _builtinLedController->setEnabled(true);
+        _builtinLedController->showLeds(kBuiltinLedBrightness);
+        _builtinLedController->setEnabled(false);
     }
     EVERY_N_MILLISECONDS(kPaletteBlendRateMs)
     {
@@ -289,64 +301,37 @@ void Scarf::updateTime()
     _timeMsec = _mesh->timeMs();
 }
 
-void Scarf::showBuiltInLED()
+CRGB Scarf::builtInLedColor()
 {
-    for (int i = 0; i < (int)_builtinLED.size(); ++i)
-    {
-        _builtinLED[i] = CRGB::Black;
-
-        if (_tapTempoMode) {
-            // Dim green idle glow indicates tap-tempo mode is active.
-            _builtinLED[i] = CRGB(0, 5, 0);
-
-            if (_tapTempo.isActive()) {
-                // Bright green pulse at the beat rate — confirms tempo is locked.
-                uint16_t phase    = _tapTempo.beatPhaseMs(_timeMsec);
-                uint16_t interval = _tapTempo.beatIntervalMs();
-                if (interval > 0 && phase < interval / 10)  // ~10% duty cycle
-                    _builtinLED[i] = CRGB::Green;
-            }
-        } else {
-            // Sync blink: brief flash on a shared period so all scarves pulse together.
-            // Blue = normal; Red = a peer with newer firmware is on the network.
-            float    floatTime = _timeMsec / (float)kSyncBlinkPeriodMs;
-            uint32_t intTime   = _timeMsec / kSyncBlinkPeriodMs;
-            constexpr float kDutyCycle = 0.05f;
-            if ((floatTime - (float)intTime) < kDutyCycle)
-                _builtinLED[i] = _newerVersionSeen ? CRGB::Red : CRGB::Blue;
-        }
-    }
+    uint32_t now = millis();
+    const TempoSync& tempo = _sync.tempo();
+    IndicatorState state {
+        .alarmActive      = _unknownPatternAlarm.isActive(now),
+        .alarmOn          = _unknownPatternAlarm.isOn(now),
+        .tapTempoMode     = tempo.tapMode,
+        .tempoActive      = tempo.tempo.isActive(),
+        .beatIntervalMs   = tempo.tempo.beatIntervalMs(),
+        .beatPhaseMs      = tempo.tempo.beatPhaseMs(_timeMsec),
+        .meshTimeMs       = _timeMsec,
+        .newerVersionSeen = _sync.newerVersionSeen(),
+    };
+    return builtinLedColor(state);
 }
 
-void Scarf::showLEDs()
+uint8_t Scarf::showLEDs()
 {
     NodeInfo nodeInfo {
         .nodeId = _mesh->nodeId(),
-        .lastPressId = _lastPressId,
-        .flashes = _nodeFlashes,
-        .flashCount = _nodeFlashCount
+        .lastPressId = _sync.state().lastPressId,
+        .flashes = _nodeFlashes.entries,
+        .flashCount = _nodeFlashes.count
     };
     
-    _patternManager->runCurrentPattern(
+    return _patternManager->runCurrentPattern(
         _ledsReal, 
         _mesh->timeMs(), 
-        _tapTempo.beatInfo(_timeMsec),
+        _sync.tempo().tempo.beatInfo(_timeMsec),
         nodeInfo);
-}
-
-void Scarf::blinkNumNodes()
-{
-    constexpr int kBlinkDurationMs = 100;
-    _onFlag = !_onFlag;
-    _blinkNoNodes.delay(kBlinkDurationMs);
-
-    if (_blinkNoNodes.isLastIteration())
-    {
-        _blinkNoNodes.setIterations((int)_mesh->nodeCount() * 2);
-        TimeMs msToNextBlinkSync = kNodeBlinkPeriodMs -
-            (_mesh->timeMs() % kNodeBlinkPeriodMs);
-        _blinkNoNodes.enableDelayed(msToNextBlinkSync);
-    }
 }
 
 void Scarf::otaLoop()

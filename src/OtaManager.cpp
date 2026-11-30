@@ -1,5 +1,6 @@
 #include "OtaManager.h"
 #include "config.h"
+#include "version.h"
 #include "log.h"
 #include "login.h"
 
@@ -12,6 +13,10 @@
 #include <ArduinoJson.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
+#include <esp_attr.h>
+
+#include "ota_ssid.h"
+#include "ota_auto.h"
 
 namespace Scarfnet
 {
@@ -19,9 +24,22 @@ namespace Scarfnet
 static const CRGB kReceiverColor {255, 200,   0}; // yellow
 static const CRGB kServerColor   {160,   0, 160}; // purple
 
-static const char* const kOtaSsidPrefix = "scarfnet-ota-v";
 static const char* const kOtaServerIp   = "192.168.4.1";
 static const uint16_t    kOtaHttpPort   = 80;
+
+// Survives a software restart, not a power cycle. Power-on (or a new build
+// laying RTC memory out differently) leaves garbage, which the magic rejects.
+struct AutoOtaState {
+    uint32_t magic;
+    uint32_t requested;       // restart into receiver mode on the next boot
+    uint32_t failedAttempts;  // auto receiver sessions since the last update
+};
+static const uint32_t kAutoOtaStateMagic = 0x4155544Fu;  // "AUTO"
+RTC_NOINIT_ATTR static AutoOtaState gAutoOta;
+
+// Shared by firmware hashing, serving and downloading, which never overlap.
+// Static: too big for the loop stack.
+static uint8_t sChunkBuf[kOtaFlashChunkBytes];
 
 // ─── Construction ────────────────────────────────────────────────────────────
 
@@ -34,28 +52,50 @@ OtaManager::~OtaManager() = default;
 
 // ─── LED helper ──────────────────────────────────────────────────────────────
 
-void OtaManager::strobe(CRGB color, int count, int onMs, int offMs)
+void OtaManager::strobe(CRGB color, int count, uint32_t halfPeriodMs)
 {
     for (int i = 0; i < count; i++)
     {
         _ledSetter(color);
-        delay(onMs);
+        delay(halfPeriodMs);
         _ledSetter(CRGB::Black);
-        delay(offMs);
+        delay(halfPeriodMs);
     }
+}
+
+bool OtaManager::fail()
+{
+    _ledSetter(CRGB::Black);
+    WiFi.disconnect();
+    return false;
 }
 
 // ─── Boot trigger ─────────────────────────────────────────────────────────────
 
 bool OtaManager::checkBootTrigger()
 {
+    if (gAutoOta.magic != kAutoOtaStateMagic)
+        gAutoOta = {kAutoOtaStateMagic, 0, 0};
+
+    if (gAutoOta.requested) {
+        gAutoOta.requested = 0;  // one-shot: the next boot is normal
+        Scarfnet::log("[OTA] Auto-update requested — entering receiver mode (firmware v%d, attempt %u)",
+                      kScarfVersion, (unsigned)gAutoOta.failedAttempts);
+        _active      = true;
+        _autoMode    = true;
+        _autoStartMs = millis();
+        _lastScanMs  = millis() - kOtaScanIntervalMs;  // scan right away
+        WiFi.mode(WIFI_STA);
+        return true;
+    }
+
     pinMode(_buttonPin, INPUT);
     if (digitalRead(_buttonPin) != LOW)
         return false;
 
-    Scarfnet::log("[OTA] Button held at boot — waiting 10s for OTA trigger...");
+    Scarfnet::log("[OTA] Button held at boot — waiting %us for OTA trigger...", (unsigned)(kOtaHoldMs / 1000));
 
-    for (int elapsed = 0; elapsed < kOtaHoldMs; elapsed += kOtaBootBlinkHalfPeriodMs)
+    for (uint32_t elapsed = 0; elapsed < kOtaHoldMs; elapsed += kOtaBootBlinkHalfPeriodMs)
     {
         bool on = (elapsed / kOtaBootBlinkHalfPeriodMs) % 2 == 0;
         _ledSetter(on ? kReceiverColor : CRGB::Black);
@@ -81,6 +121,15 @@ void OtaManager::loop()
 {
     uint32_t now = millis();
 
+    // An automatic update that found nothing to install gives up and returns
+    // the scarf to normal operation (the RTC flag is already cleared). Only a
+    // receiver times out — if someone switched this scarf to server mode, it
+    // stays a server.
+    if (_autoMode && _mode == Mode::eReceiver && now - _autoStartMs >= kOtaAutoTimeoutMs) {
+        Scarfnet::log("[OTA] Auto-update timed out — restarting to normal mode");
+        ESP.restart();
+    }
+
     // LED blink (pauses naturally during blocking receiver operations)
     if (now - _lastToggleMs >= kOtaIdleBlinkHalfPeriodMs)
     {
@@ -92,7 +141,7 @@ void OtaManager::loop()
 
     bool pressed = (digitalRead(_buttonPin) == LOW);
 
-    // Server-mode trigger: hold button 10 s while in receiver mode.
+    // Server-mode trigger: hold button kOtaHoldMs while in receiver mode.
     // Require a release first so the boot-hold doesn't count.
     if (_mode == Mode::eReceiver)
     {
@@ -105,7 +154,7 @@ void OtaManager::loop()
         {
             if (_buttonHoldStartMs == 0)
                 _buttonHoldStartMs = now;
-            else if (now - _buttonHoldStartMs >= (uint32_t)kOtaHoldMs)
+            else if (now - _buttonHoldStartMs >= kOtaHoldMs)
             {
                 enterServerMode();
                 _buttonHoldStartMs = 0;
@@ -140,14 +189,17 @@ bool OtaManager::computeFirmwareInfo()
     MD5Builder md5;
     md5.begin();
 
-    uint8_t buf[kOtaFlashChunkBytes];
     size_t remaining = _firmwareSize;
     size_t offset    = 0;
     while (remaining > 0)
     {
         size_t chunk = (remaining < kOtaFlashChunkBytes) ? remaining : kOtaFlashChunkBytes;
-        esp_partition_read(partition, offset, buf, chunk);
-        md5.add(buf, chunk);
+        if (esp_partition_read(partition, offset, sChunkBuf, chunk) != ESP_OK)
+        {
+            Scarfnet::log("[OTA] esp_partition_read() failed at %u", offset);
+            return false;
+        }
+        md5.add(sChunkBuf, chunk);
         offset    += chunk;
         remaining -= chunk;
     }
@@ -170,9 +222,11 @@ void OtaManager::enterServerMode()
         return;
     }
 
+    // AP on the ESP-NOW channel so normal-mode scarves can find it with a
+    // single-channel scan without leaving the mesh (see autoUpdateTick).
     String ssid = String(kOtaSsidPrefix) + kScarfVersion;
     WiFi.mode(WIFI_AP);
-    WiFi.softAP(ssid.c_str(), kMeshPassword.c_str());
+    WiFi.softAP(ssid.c_str(), kMeshPassword.c_str(), kEspNowChannel);
     Scarfnet::log("[OTA] AP: %s  IP: %s", ssid.c_str(), WiFi.softAPIP().toString().c_str());
 
     _webServer.reset(new WebServer(kOtaHttpPort));
@@ -230,20 +284,30 @@ void OtaManager::handleFirmwareRequest()
         "Connection: close\r\n\r\n";
     client.print(headers);
 
-    uint8_t buf[kOtaFlashChunkBytes];
-    size_t remaining = _firmwareSize;
-    size_t offset    = 0;
-    while (remaining > 0 && client.connected())
+    // A receiver that drops out mid-download can leave the socket looking
+    // connected while every write blocks and fails. Stop on the first short
+    // write, and cap the whole transfer, so one bad client can't hang the
+    // server for everyone else.
+    size_t   remaining = _firmwareSize;
+    size_t   offset    = 0;
+    uint32_t start     = millis();
+    const char* why    = "complete";
+    while (remaining > 0)
     {
+        if (!client.connected())                      { why = "interrupted (client disconnected)"; break; }
+        if (millis() - start >= kOtaServeTimeoutMs)   { why = "aborted (transfer timeout)";        break; }
+
         size_t chunk = (remaining < kOtaFlashChunkBytes) ? remaining : kOtaFlashChunkBytes;
-        esp_partition_read(partition, offset, buf, chunk);
-        client.write(buf, chunk);
+        if (esp_partition_read(partition, offset, sChunkBuf, chunk) != ESP_OK)
+                                                      { why = "aborted (flash read failed)";       break; }
+        if (client.write(sChunkBuf, chunk) != chunk)  { why = "aborted (write failed)";            break; }
         offset    += chunk;
         remaining -= chunk;
     }
+    if (remaining > 0) client.stop();
 
-    Scarfnet::log("[OTA] Firmware stream %s (%u bytes sent)",
-        (remaining == 0) ? "complete" : "interrupted", offset);
+    Scarfnet::log("[OTA] Firmware stream %s (%u of %u bytes sent, %u ms)",
+        why, offset, _firmwareSize, millis() - start);
 }
 
 void OtaManager::serverLoop()
@@ -263,16 +327,20 @@ void OtaManager::receiverLoop()
 
     _ledSetter(CRGB(255, 80, 0)); // solid orange during scan
     Scarfnet::log("[OTA] Scanning for OTA server AP...");
-    int found = WiFi.scanNetworks(); // synchronous; blocks ~2 s
+    // An auto-started receiver knows the server is on the mesh channel, so it
+    // scans just that channel (kOtaAutoScanDwellMs) instead of all of them (~2 s).
+    int found = _autoMode
+        ? WiFi.scanNetworks(false, false, false, kOtaAutoScanDwellMs, kEspNowChannel)
+        : WiFi.scanNetworks();  // synchronous; blocks ~2 s
     _ledSetter(CRGB::Black);
 
     for (int i = 0; i < found; i++)
     {
         String ssid = WiFi.SSID(i);
-        if (!ssid.startsWith(kOtaSsidPrefix))
+        int serverVersion = otaServerVersionFromSsid(ssid.c_str());
+        if (serverVersion < 0)
             continue;
 
-        int serverVersion = ssid.substring(strlen(kOtaSsidPrefix)).toInt();
         if (serverVersion <= kScarfVersion)
         {
             Scarfnet::log("[OTA] Found %s (v%d) — not newer than own v%d, skipping",
@@ -293,7 +361,7 @@ void OtaManager::receiverLoop()
 
 bool OtaManager::attemptDownload(const String& serverSsid)
 {
-    strobe(CRGB::White, 3, 80, 80); // server detected
+    strobe(CRGB::White, kOtaServerFoundStrobeCount, kOtaServerFoundStrobeHalfPeriodMs);
 
     if (!connectToServer(serverSsid))
         return false;
@@ -304,7 +372,7 @@ bool OtaManager::attemptDownload(const String& serverSsid)
     if (!fetchFirmwareInfo(base, version, size, md5))
         return false;
 
-    strobe(CRGB::White, 4, 60, 60); // connected + info verified
+    strobe(CRGB::White, kOtaInfoVerifiedStrobeCount, kOtaInfoVerifiedStrobeHalfPeriodMs);
 
     return downloadAndFlash(base, size, md5, version);
 }
@@ -323,9 +391,7 @@ bool OtaManager::connectToServer(const String& ssid)
         if (millis() - start > kOtaConnectTimeoutMs)
         {
             Scarfnet::log("[OTA] Connect timeout");
-            _ledSetter(CRGB::Black);
-            WiFi.disconnect();
-            return false;
+            return fail();
         }
         if (millis() - ledToggle >= kOtaConnectLedHalfPeriodMs)
         {
@@ -333,7 +399,7 @@ bool OtaManager::connectToServer(const String& ssid)
             ledToggle = millis();
             _ledSetter(ledOn ? CRGB::White : CRGB::Black);
         }
-        delay(10);
+        delay(kOtaConnectPollMs);
     }
     Scarfnet::log("[OTA] Connected. IP: %s", WiFi.localIP().toString().c_str());
     return true;
@@ -343,15 +409,14 @@ bool OtaManager::fetchFirmwareInfo(const String& base, int& serverVersion, size_
 {
     HTTPClient http;
     http.begin(base + "/info");
+    http.setTimeout(kOtaHttpTimeoutMs);  // the server may be busy streaming to another scarf
     http.setAuthorization(kOtaHttpUser, kMeshPassword.c_str());
     int code = http.GET();
     if (code != 200)
     {
         Scarfnet::log("[OTA] /info failed: HTTP %d", code);
         http.end();
-        _ledSetter(CRGB::Black);
-        WiFi.disconnect();
-        return false;
+        return fail();
     }
 
     JsonDocument doc;
@@ -360,9 +425,7 @@ bool OtaManager::fetchFirmwareInfo(const String& base, int& serverVersion, size_
     if (err)
     {
         Scarfnet::log("[OTA] /info JSON parse error: %s", err.c_str());
-        _ledSetter(CRGB::Black);
-        WiFi.disconnect();
-        return false;
+        return fail();
     }
 
     serverVersion = doc["version"];
@@ -374,9 +437,7 @@ bool OtaManager::fetchFirmwareInfo(const String& base, int& serverVersion, size_
     {
         Scarfnet::log("[OTA] /info reports v%d — not newer than own v%d, aborting",
             serverVersion, kScarfVersion);
-        _ledSetter(CRGB::Black);
-        WiFi.disconnect();
-        return false;
+        return fail();
     }
 
     Scarfnet::log("[OTA] Server v%d  size=%u  MD5=%s",
@@ -388,33 +449,28 @@ bool OtaManager::downloadAndFlash(const String& base, size_t firmwareSize, const
 {
     HTTPClient http;
     http.begin(base + "/firmware");
+    http.setTimeout(kOtaHttpTimeoutMs);
     http.setAuthorization(kOtaHttpUser, kMeshPassword.c_str());
     int code = http.GET();
     if (code != 200)
     {
         Scarfnet::log("[OTA] /firmware failed: HTTP %d", code);
         http.end();
-        _ledSetter(CRGB::Black);
-        WiFi.disconnect();
-        return false;
+        return fail();
     }
 
     if (!Update.begin(firmwareSize))
     {
         Scarfnet::log("[OTA] Update.begin failed: %s", Update.errorString());
         http.end();
-        _ledSetter(CRGB::Black);
-        WiFi.disconnect();
-        return false;
+        return fail();
     }
     Update.setMD5(firmwareMd5.c_str());
 
-    // Manual chunk loop so we can update the LED as download progresses.
-    // Pulse half-period interpolates from 1000 ms (0%) → 50 ms (100%).
+    // Manual chunk loop so the LED pulse can speed up with progress.
     WiFiClient* stream = http.getStreamPtr();
-    stream->setTimeout(10000);
+    stream->setTimeout(kOtaStreamReadTimeoutMs);
 
-    uint8_t  buf[kOtaFlashChunkBytes];
     size_t   downloaded = 0;
     uint32_t lastToggle = millis();
     bool     pulseLedOn = true;
@@ -426,13 +482,13 @@ bool OtaManager::downloadAndFlash(const String& base, size_t firmwareSize, const
         size_t toRead    = firmwareSize - downloaded;
         if (toRead > kOtaFlashChunkBytes) toRead = kOtaFlashChunkBytes;
 
-        size_t bytesRead = stream->readBytes(buf, toRead);
+        size_t bytesRead = stream->readBytes(sChunkBuf, toRead);
         if (bytesRead == 0)
         {
             Scarfnet::log("[OTA] Stream read timeout at %u bytes", downloaded);
             break;
         }
-        if (Update.write(buf, bytesRead) != bytesRead)
+        if (Update.write(sChunkBuf, bytesRead) != bytesRead)
         {
             Scarfnet::log("[OTA] Update.write error at %u bytes", downloaded);
             break;
@@ -447,7 +503,8 @@ bool OtaManager::downloadAndFlash(const String& base, size_t firmwareSize, const
         }
 
         float    progress     = (float)downloaded / (float)firmwareSize;
-        uint32_t halfPeriodMs = (uint32_t)(1000.0f - 950.0f * progress);
+        uint32_t halfPeriodMs = kOtaProgressPulseStartHalfPeriodMs - (uint32_t)(progress *
+            (float)(kOtaProgressPulseStartHalfPeriodMs - kOtaProgressPulseEndHalfPeriodMs));
         uint32_t now          = millis();
         if (now - lastToggle >= halfPeriodMs)
         {
@@ -463,24 +520,72 @@ bool OtaManager::downloadAndFlash(const String& base, size_t firmwareSize, const
     {
         Scarfnet::log("[OTA] Download incomplete: got %u of %u bytes", downloaded, firmwareSize);
         Update.abort();
-        _ledSetter(CRGB::Black);
-        WiFi.disconnect();
-        return false;
+        return fail();
     }
 
     if (!Update.end())
     {
         Scarfnet::log("[OTA] Verification failed: %s", Update.errorString());
-        _ledSetter(CRGB::Black);
-        WiFi.disconnect();
-        return false;
+        return fail();
     }
 
     Scarfnet::log("[OTA] Update verified — restarting with v%d", serverVersion);
+    gAutoOta.failedAttempts = 0;
     _ledSetter(CRGB(0, 255, 0));
-    delay(2000);
+    delay(kOtaSuccessDisplayMs);
     ESP.restart();
     return true; // unreachable
+}
+
+// ─── Automatic update (normal mode) ──────────────────────────────────────────
+
+void OtaManager::autoUpdateTick(bool newerPeerSeen)
+{
+    if (!newerPeerSeen) return;
+    if (!autoOtaMayScan(newerPeerSeen, gAutoOta.failedAttempts, millis())) {
+        if (!_backoffLogged) {
+            Scarfnet::log("[OTA] Auto-update: %u failed attempt(s) — waiting until %us after boot",
+                          (unsigned)gAutoOta.failedAttempts,
+                          (unsigned)(autoOtaHoldoffMs(gAutoOta.failedAttempts) / 1000));
+            _backoffLogged = true;
+        }
+        return;
+    }
+
+    if (_autoScanRunning) {
+        int16_t found = WiFi.scanComplete();
+        if (found == WIFI_SCAN_RUNNING) return;
+        _autoScanRunning = false;
+
+        int best = -1;
+        for (int i = 0; i < found; i++) {
+            int v = otaServerVersionFromSsid(WiFi.SSID(i).c_str());
+            if (v > best) best = v;
+        }
+        WiFi.scanDelete();
+
+        if (best > kScarfVersion) {
+            Scarfnet::log("[OTA] Auto-update: server v%d found (own v%d) — restarting into receiver mode",
+                          best, kScarfVersion);
+            gAutoOta.requested = 1;
+            if (gAutoOta.failedAttempts < UINT32_MAX) ++gAutoOta.failedAttempts;  // cleared on success
+            delay(kOtaRestartFlushMs);
+            ESP.restart();
+        }
+        return;
+    }
+
+    uint32_t now = millis();
+    if (now - _lastAutoScanMs < kOtaAutoScanIntervalMs) return;
+    _lastAutoScanMs = now;
+
+    // Async, single channel: the radio stays on the mesh channel and the loop
+    // keeps running, so the scarf keeps syncing while it looks.
+    int16_t r = WiFi.scanNetworks(/*async=*/true, /*show_hidden=*/false, /*passive=*/false,
+                                  kOtaAutoScanDwellMs, kEspNowChannel);
+    _autoScanRunning = (r == WIFI_SCAN_RUNNING);
+    Scarfnet::log("[OTA] Auto-update: newer peer seen — scanning channel %u for an OTA server%s",
+                  kEspNowChannel, _autoScanRunning ? "" : " (scan failed to start)");
 }
 
 } // namespace Scarfnet

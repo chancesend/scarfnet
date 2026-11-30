@@ -1,6 +1,6 @@
 #include "Mesh.h"
 
-#ifdef SCARFNET_EMBEDDED
+#if SCARFNET_EMBEDDED
 
 #include "config.h"
 #include "clock_sync.h"
@@ -8,9 +8,9 @@
 
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <esp_timer.h>
 #include <Arduino.h>
 #include <cstring>
-#include <cmath>
 
 namespace Scarfnet {
 
@@ -18,6 +18,7 @@ namespace Scarfnet {
 static Mesh* gMeshInstance = nullptr;
 
 static constexpr uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -27,13 +28,12 @@ static constexpr uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
 }
 
 Mesh::TimeMs Mesh::timeMs() const {
-    return _clock.timeMs(millis());
+    return timeMsAt(millis());
 }
 
 // ─── Lifecycle ──────────────────────────────────────────────────────────────
 
 void Mesh::begin() {
-    portMUX_INITIALIZE(&_rxMux);
     gMeshInstance = this;
 
     uint8_t mac[6];
@@ -50,8 +50,9 @@ void Mesh::begin() {
     esp_wifi_set_channel(kEspNowChannel, WIFI_SECOND_CHAN_NONE);
 
     if (esp_now_init() != ESP_OK) {
-        Scarfnet::log("[MESH] esp_now_init() FAILED");
-        while (true) delay(1000);
+        Scarfnet::log("[MESH] esp_now_init() FAILED — restarting");
+        delay(kEspNowInitFailRestartMs);
+        ESP.restart();
     }
 
     esp_now_register_recv_cb(Mesh::espNowRecvCb);
@@ -71,64 +72,57 @@ void Mesh::begin() {
 // ─── Loop ───────────────────────────────────────────────────────────────────
 
 void Mesh::update() {
-    // Drain the rx queue (filled by espNowRecvCb on the WiFi task).
-    while (true) {
-        RxEntry entry;
-        bool hasEntry = false;
+    RxEntry entry;
+    while (_rxQueue.pop(entry))
+        handleReceived(entry.mac, entry.data, entry.len, entry.signal);
 
-        portENTER_CRITICAL(&_rxMux);
-        if (_rxTail != _rxHead) {
-            entry   = _rxQueue[_rxTail];
-            _rxTail = (_rxTail + 1) % kRxQueueSize;
-            hasEntry = true;
-        }
-        portEXIT_CRITICAL(&_rxMux);
-
-        if (!hasEntry) break;
-        handleReceived(entry.mac, entry.data, entry.len);
-    }
+    // Drops are counted in espNowRecvCb and logged here: Serial is unsafe
+    // inside its critical section.
+    uint32_t dropped = _rxQueue.takeDropped();
+    if (dropped)
+        Scarfnet::log("[MESH] rx queue full — %u packet(s) dropped", (unsigned)dropped);
 
     _tracker.checkTimeouts(millis(), kNodeTimeoutMs, [this](NodeId nodeId) {
         Scarfnet::log("[MESH] node %u timed out (peers: %u)", nodeId, (unsigned)_tracker.count());
+        _delayGate.forget(nodeId);
         if (_leftCb) _leftCb(nodeId);
     });
 }
 
 // ─── ESP-NOW callback (WiFi task) ───────────────────────────────────────────
 
-/*static*/ void Mesh::espNowRecvCb(const uint8_t* mac, const uint8_t* data, int len) {
+/*static*/ void Mesh::espNowRecvCb(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
     Mesh* self = gMeshInstance;
     if (!self) return;
 
-    portENTER_CRITICAL(&self->_rxMux);
-    int next = (self->_rxHead + 1) % kRxQueueSize;
-    if (next != self->_rxTail) {
-        RxEntry& slot = self->_rxQueue[self->_rxHead];
-        memcpy(slot.mac,  mac,  6);
-        int copyLen = len < 250 ? len : 250;
+    int copyLen = len < HeartbeatFramer::kMaxWireLen ? len : HeartbeatFramer::kMaxWireLen;
+    self->_rxQueue.push([&](RxEntry& slot) {
+        memcpy(slot.mac,  info->src_addr, 6);
         memcpy(slot.data, data, copyLen);
-        slot.len      = copyLen;
-        self->_rxHead = next;
-    } else {
-        // Queue full; this packet is dropped. At 5-second heartbeat intervals
-        // with 16 nodes, the queue should never fill.
-        Scarfnet::log("[MESH] rx queue full — packet dropped");
-    }
-    portEXIT_CRITICAL(&self->_rxMux);
+        slot.len = copyLen;
+        slot.signal = {(int8_t)info->rx_ctrl->rssi, (int8_t)info->rx_ctrl->noise_floor,
+                       (uint8_t)info->rx_ctrl->channel, esp_timer_get_time()};
+    });
 }
 
 // ─── Receive (loop task) ────────────────────────────────────────────────────
 
-void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len) {
+void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len, const RxSignal& signal) {
     HeartbeatPacket pkt = {};
     if (!HeartbeatFramer::decode(data, len, pkt)) {
-        Scarfnet::log("[MESH][RCV] short packet (%d bytes) — ignoring", len);
+        if (kVerboseLogging)
+            Scarfnet::log("[MESH][RCV] invalid packet (%d bytes) — ignoring", len);
         return;
     }
 
+    Scarfnet::log("[MESH][RX] node=%u rssi=%d nf=%d ch=%u net=%u ver=%u pattern=%s ci=%u ti=%u beat=%u",
+                  macToNodeId(mac), signal.rssiDbm, signal.noiseFloorDbm, signal.channel,
+                  pkt.scarfNetId, pkt.version, pkt.pattern, pkt.changeIndex, pkt.tempoIndex, pkt.beatIntervalMs);
+
     if (pkt.scarfNetId != _scarfNetId) {
-        Scarfnet::log("[MESH][RCV] scarfNetId mismatch (got %u, ours %u) — dropped",
-                      pkt.scarfNetId, _scarfNetId);
+        if (kVerboseLogging)
+            Scarfnet::log("[MESH][RCV] scarfNetId mismatch (got %u, ours %u) — dropped",
+                          pkt.scarfNetId, _scarfNetId);
         return;
     }
 
@@ -136,13 +130,22 @@ void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len) {
     TimeMs now    = millis();
 
     bool isNew = _tracker.saw(nodeId, now);
-    updateClock(pkt.currentTimeMs);
 
-    Scarfnet::log("[MESH][RCV node %u] pattern=%s ci=%u peerTime=%u myTime=%u",
-                  nodeId, pkt.pattern, pkt.changeIndex, pkt.currentTimeMs, timeMs());
+    // Skip samples delayed in transit (delay_gate.h). Warmup and clock-domain
+    // jumps (far out of range) always go through.
+    const TimeDiffMs err = _clock.sampleError(pkt.currentTimeMs, signal.arrivalUs);
+    const bool inRange   = _clock.isWarmedUp() && err <= kClockMaxDeviationMs && err >= -kClockMaxDeviationMs;
+    const bool delayed   = inRange && !_delayGate.accept(nodeId, err);
+    if (!delayed)
+        updateClock(pkt.currentTimeMs, signal.arrivalUs);
+
+    if (kVerboseLogging)
+        Scarfnet::log("[MESH][RCV node %u] ver=%u pattern=%s ci=%u rnd=%u ti=%u beat=%u/%u peerTime=%u myTime=%u",
+                      nodeId, pkt.version, pkt.pattern, pkt.changeIndex, pkt.globalRandomizer,
+                      pkt.tempoIndex, pkt.beatIntervalMs, pkt.beatPhaseMs, pkt.currentTimeMs, timeMs());
 
     if (isNew) {
-        Scarfnet::log("[MESH] node %u joined (peers: %u)", nodeId, (unsigned)_tracker.count());
+        Scarfnet::log("[MESH] node %u joined ver=%u (peers: %u)", nodeId, pkt.version, (unsigned)_tracker.count());
         if (_joinedCb) _joinedCb(nodeId);
     }
 
@@ -151,25 +154,28 @@ void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len) {
 
 // ─── Clock sync ─────────────────────────────────────────────────────────────
 
-void Mesh::updateClock(TimeMs pktCurrentTimeMs) {
-    int32_t rawDelta  = (int32_t)pktCurrentTimeMs - (int32_t)millis();
-    bool    wasWarmed = _clock.isWarmedUp();
-    _clock.update(pktCurrentTimeMs, millis());
+void Mesh::updateClock(TimeMs pktCurrentTimeMs, int64_t arrivalUs) {
+    TimeDiffMs rawDelta = timeDiff(pktCurrentTimeMs, ClockSync::localMsAtSend(arrivalUs));
+    TimeDiffMs before   = _clock.offset;
 
-    if (!wasWarmed) {
-        Scarfnet::log("[SYNC] warmup %d/%d offset=%dms",
-                      _clock.samples, kClockWarmupSamples, rawDelta);
-        return;
+    switch (_clock.updateFromArrival(pktCurrentTimeMs, arrivalUs, millis())) {
+        case ClockSync::Action::Warmup:
+            Scarfnet::log("[SYNC] warmup %d/%d offset=%dms",
+                          _clock.samples, kClockWarmupSamples, (int)rawDelta);
+            break;
+        case ClockSync::Action::JumpAhead:
+            Scarfnet::log("[SYNC] peer clock %dms ahead — jumping to it",
+                          (int)offsetDiff(rawDelta, before));
+            break;
+        case ClockSync::Action::IgnoreBehind:
+            Scarfnet::log("[SYNC] peer clock %dms behind — ignored (it will jump to ours)",
+                          (int)offsetDiff(before, rawDelta));
+            break;
+        case ClockSync::Action::Track:
+            if (kVerboseLogging)
+                Scarfnet::log("[SYNC] offset=%dms raw=%dms", (int)_clock.offset, (int)rawDelta);
+            break;
     }
-
-    float deviation = fabsf((float)rawDelta - _clock.offset);
-    if (deviation > (float)kSwarmMaxClockDeviationMs) {
-        Scarfnet::log("[SYNC] deviation=%.0fms exceeds ±%dms — discarded",
-                      deviation, kSwarmMaxClockDeviationMs);
-        return;
-    }
-
-    Scarfnet::log("[SYNC] offset=%.0fms raw=%dms", _clock.offset, rawDelta);
 }
 
 // ─── Send ───────────────────────────────────────────────────────────────────
