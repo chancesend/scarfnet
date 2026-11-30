@@ -15,15 +15,12 @@
 - [ ] What other interesting patterns/modes can we implement using completely unique methods of light visualizations? ie, turns out the debug pattern is super fun and interesting when you have a ton of scarves, and it operates via a completely different method than the other patterns
 
 ## Physical upgrades
-- [ ] Overall LED brightness effected by flashes due to current limiting - can this be fixed with a capacitor?
+- [x] Overall LED brightness effected by flashes due to current limiting - can this be fixed with a capacitor? (software: whole-board power budget and the built-in LED kept out of the limiter, v209–v210)
 
 ## Investigations
 
 - [ ] Investigate running on Zigbee/Thread (would require an upgraded ESP32)
 - [ ] Figure out if there's a better way to form the network ad-hoc via button presses
-
-## Tools
-
 
 ## LedFx integration (bridge node)
 - [ ] Bridge node: a separate ESP32 that LedFx drives as one DDP device (16 scarves × 25 px = 400 px, or one segment per scarf), relaying frames to the scarves over ESP-NOW

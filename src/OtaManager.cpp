@@ -328,7 +328,7 @@ void OtaManager::receiverLoop()
     _ledSetter(CRGB(255, 80, 0)); // solid orange during scan
     Scarfnet::log("[OTA] Scanning for OTA server AP...");
     // An auto-started receiver knows the server is on the mesh channel, so it
-    // scans just that channel (~150 ms) instead of all of them (~2 s).
+    // scans just that channel (kOtaAutoScanDwellMs) instead of all of them (~2 s).
     int found = _autoMode
         ? WiFi.scanNetworks(false, false, false, kOtaAutoScanDwellMs, kEspNowChannel)
         : WiFi.scanNetworks();  // synchronous; blocks ~2 s

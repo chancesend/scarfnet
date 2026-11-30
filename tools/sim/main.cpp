@@ -198,7 +198,6 @@ int main()
 
         // Simulate heartbeat exchanges: each scarf "broadcasts" to all others
         // at kHeartbeatIntervalMs, so the debug pattern has flash data to show.
-        constexpr uint32_t kHeartbeatIntervalMs = 5000;
         for (auto* sender : scarves) {
             if (now >= sender->nextHeartbeat) {
                 sender->nextHeartbeat = now + kHeartbeatIntervalMs;

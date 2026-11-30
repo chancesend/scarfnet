@@ -57,21 +57,24 @@ struct IndicatorState {
     bool     newerVersionSeen;
 };
 
+// Dim green while tap-tempo mode is on but between beat pulses.
+static const CRGB kTapModeIdleColor(0, 5, 0);
+
 inline CRGB builtinLedColor(const IndicatorState& s)
 {
     if (s.alarmActive)
         return s.alarmOn ? CRGB::Red : CRGB::Black;
 
     if (s.tapTempoMode) {
-        // Bright green pulse at the beat rate (~10% duty) confirms tempo lock.
-        if (s.tempoActive && s.beatIntervalMs > 0 && s.beatPhaseMs < s.beatIntervalMs / 10)
+        // Bright green pulse at the beat rate confirms tempo lock.
+        if (s.tempoActive && s.beatIntervalMs > 0 &&
+            (uint32_t)s.beatPhaseMs * 100 < (uint32_t)s.beatIntervalMs * kTapBeatPulseDutyPercent)
             return CRGB::Green;
-        return CRGB(0, 5, 0);  // dim idle glow: tap-tempo mode is on
+        return kTapModeIdleColor;  // dim glow: tap-tempo mode is on
     }
 
-    // Sync blink: 5% duty on a shared period so all scarves pulse together.
-    constexpr uint32_t kDutyPercent = 5;
-    if ((s.meshTimeMs % kSyncBlinkPeriodMs) * 100 < kSyncBlinkPeriodMs * kDutyPercent)
+    // Sync blink on a shared period so all scarves pulse together.
+    if ((s.meshTimeMs % kSyncBlinkPeriodMs) * 100 < kSyncBlinkPeriodMs * kSyncBlinkDutyPercent)
         return s.newerVersionSeen ? CRGB::Red : CRGB::Blue;
     return CRGB::Black;
 }

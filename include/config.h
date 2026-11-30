@@ -16,8 +16,8 @@ const uint32_t kExtraLongPressMs          = 7000;
 
 // ── Scarf: LED output ────────────────────────────────────────────────────────
 // Strip refresh period. FastLED only dithers brightness when show() runs at
-// ≥ 100 fps (FL_DITHER_ENABLE_MIN_REFRESH_HZ), and dithering is what keeps
-// slow, dim fades smooth between 8-bit steps; 5 ms ≈ 200 fps.
+// ≥ FL_DITHER_ENABLE_MIN_REFRESH_HZ, and dithering is what keeps slow, dim
+// fades smooth between 8-bit steps.
 const uint32_t kLedRefreshRateMs          = 5;
 const uint32_t kPaletteBlendRateMs        = 30;
 const uint32_t kPaletteTransitionMs       = 2000;
@@ -29,8 +29,8 @@ const uint32_t kPatternTransitionMs       = 500;
 const uint32_t kPatternStepMs             = 15;
 const uint32_t kPatternMaxCatchUpTicks    = 4;
 // Whole-scarf power budget (ESP32 + strip), enforced by FastLED's limiter.
-// FastLED counts the MCU as fixed draw (FL_MCU_POWER_MW in platformio.ini,
-// set to the ESP32's ~600 mW with the radio always listening) plus each LED's
+// FastLED counts the MCU as fixed draw (FL_MCU_POWER_MW in platformio.ini:
+// the ESP32 with its radio always listening) plus each LED's
 // dark current, and dims the strip to fit the rest. Bounded by:
 //   - the Atom Lite's input rating, 5 V @ 500 mA = 2.5 W, shared with the
 //     strip through the Grove port;
@@ -52,6 +52,10 @@ const uint32_t kHeartbeatIntervalMs       = 5000;
 const uint32_t kHeartbeatJitterMs         = 200;
 const uint32_t kMemLogIntervalMs          = 60000;
 const uint32_t kSyncBlinkPeriodMs         = 5000;
+// Built-in LED indicator: share of each period it is lit, in percent — the
+// sync blink (of kSyncBlinkPeriodMs) and the tap-tempo beat pulse (of a beat).
+const uint32_t kSyncBlinkDutyPercent      = 5;
+const uint32_t kTapBeatPulseDutyPercent   = 10;
 
 // ── Scarf: burst sync after node join ────────────────────────────────────────
 // Extra heartbeats sent when a node joins, so it converges pattern and clock
@@ -126,11 +130,8 @@ const int32_t  kClockMaxDeviationMs       = 5000;
 // Time from a heartbeat being stamped to our receive callback, which stamps
 // arrival. A timestamp is this old on arrival; uncompensated, every received
 // packet pulls the network clock back by alpha × the delay and the fleet's
-// shared clock runs slow (measured: −0.157% with 6 scarves). Measured at the
-// desk with 7 scarves: ~2.6 ms on average, but the delay gate keeps only the
-// least-delayed samples, which arrive ~0.8 ms sooner. Congestion adds to the
-// delay; the gate and rate discipline absorb it. (The radio's own receive
-// timestamp, rx_ctrl->timestamp, was tried and read up to 77 ms off.)
+// shared clock runs slow. Calibrated for the samples the delay gate keeps:
+// ~2.6 ms on average on a quiet channel, the least-delayed ones ~0.8 ms less.
 const int64_t  kClockOneWayDelayUs        = 1800;
 
 // Delay gate (delay_gate.h): a sample is used only if within this many ms of
@@ -139,11 +140,6 @@ const int64_t  kClockOneWayDelayUs        = 1800;
 // cutting the congestion bias from −4.4 ms to −0.9 ms.
 const size_t   kClockDelayGateHistory     = 8;
 const int32_t  kClockDelayGateMs          = 2;
-
-// Rate discipline on/off (ClockSync::rateDiscipline defaults to this).
-const bool     kClockRateDiscipline       = true;
-// Log each heartbeat's clock-sample error ([SYNC][ERR]), for bench validation.
-const bool     kLogClockSamples           = false;
 
 // Rate discipline (clock_sync.h): over each window, measure how fast the
 // network clock runs against this scarf's crystal. Beyond the deadband — wider

@@ -79,7 +79,7 @@ private:
 
     Leds _ledsReal;
     Leds _builtinLED;
-    // Kept to re-show the built-in LED after FastLED.show() power-scales it.
+    // The built-in LED is sent on its own, outside the strip's frame (see loop).
     CLEDController* _builtinLedController {nullptr};
     CLEDController* _stripController      {nullptr};
 

@@ -140,7 +140,7 @@ Tests live in `test/test_scarfnet/`, one subdirectory per component. `test_main.
 
 ## Monitoring
 
-Serial runs at 115200 baud. Serial output blocks the loop once the UART buffer fills, so the detailed per-heartbeat lines (`[SND]`, `[MESH][RCV ...]`, `[SYNC] offset=`) are off by default; set `kVerboseLogging` in `config.h` to see them. Always logged: one compact `[MESH][TX]` line per sent heartbeat (this scarf's own version, pattern, change and tempo index, peer count and free heap), one compact `[MESH][RX]` line per received heartbeat (sender, RSSI, noise floor, channel, version, pattern, change and tempo index — a few lines per second even with 16 scarves), joins and leaves, pattern accepts, `STUCK?` rejections, unknown patterns, clock jumps, rx-queue drops and OTA activity.
+Serial runs at 115200 baud. Serial output blocks the loop once the UART buffer fills, so the detailed per-heartbeat lines (`[SND]`, `[MESH][RCV ...]`, `[SYNC] offset=`) are off by default; set `kVerboseLogging` in `config.h` to see them. Always logged: one compact `[MESH][TX]` line per sent heartbeat (this scarf's own version, pattern, change and tempo index, beat interval, tap mode, peer count, free heap, network time and rate correction), one compact `[MESH][RX]` line per received heartbeat (sender, RSSI, noise floor, channel, network ID, version, pattern, change and tempo index, beat interval — a few lines per second even with 16 scarves), joins and leaves, pattern accepts, `STUCK?` rejections, unknown patterns, clock jumps, rx-queue drops and OTA activity.
 
 To see which firmware the whole fleet runs, reboot a USB-connected scarf and read the join lines: each peer logs `[MESH] node <id> joined ver=<version>` as it is first heard.
 
@@ -166,6 +166,8 @@ Connectionless mesh over ESP-NOW broadcast on a fixed channel. Every scarf broad
 
 Each heartbeat carries the sender's network clock. The first few samples hard-set the local estimate; after that, small differences are tracked with an EMA and slewed in gradually (the clock speeds up or slows down, never runs backward), while a peer far ahead is jumped to and one far behind is ignored. Groups of scarves that booted apart therefore converge on the furthest-ahead clock.
 
+A timestamp is already old when it arrives, and treating it as current would pull the shared clock slow with every packet. Arrival is stamped in the ESP-NOW receive callback and the typical delay compensated (`kClockOneWayDelayUs`). Channel congestion only ever adds delay, so `Mesh` skips samples well behind the best of that peer's recent ones (`delay_gate.h`). As a backstop, each scarf compares the network clock's rate with its own crystal and corrects drift beyond `kClockRateDeadbandPpm` (rate discipline). The `[MESH][TX]` line's `mesh=` and `rate=` fields show the clock and any correction.
+
 ### Sync protocol (`include/sync_state.h`, `include/sync_controller.h`)
 
 A button press bumps the shared `changeIndex`, picks a fresh randomizer and switches pattern locally, then broadcasts at once. Every heartbeat carries `(changeIndex, randomizer, lastPressId, pattern)`; a receiver adopts the state only if it is newer — higher `changeIndex`, then higher randomizer, then higher presser ID — so simultaneous presses resolve the same way everywhere. A scarf that accepts a new state re-broadcasts it after a short random delay, so a change floods the network instead of waiting for the next heartbeat. A newly joined peer triggers a short burst of extra heartbeats.
@@ -190,16 +192,16 @@ Polls the button on a `TaskScheduler` task, debounces it (`button_debouncer.h`),
 
 Owns the pattern list (`src/patterns.cpp`, `src/patterns/*.cpp`) and the active pattern, crossfades between patterns and palettes, and picks the next pattern with a bias toward ones not seen recently. Patterns render from the synced clock and the shared randomizer, so every scarf draws the same thing; `localRnd` adds per-scarf variation.
 
-The strip refreshes every `kLedRefreshRateMs` (5 ms, so FastLED dithers). Patterns that build on their previous frame — fades, trails, blends into the last frame, per-frame random pops — are registered `kStepped` and advance on a fixed `kPatternStepMs` (15 ms) grid of the shared clock (`pattern_stepper.h`), so their speed doesn't depend on the refresh rate. Each pattern keeps its own frame; crossfades compose the output separately. `test/test_scarfnet/pattern_timing/` checks that stepped patterns render identically at any refresh rate and that every other pattern is stateless — a new pattern that fails the latter needs `kStepped`.
+The strip refreshes every `kLedRefreshRateMs`, fast enough for FastLED to dither. Patterns that build on their previous frame — fades, trails, blends into the last frame, per-frame random pops — are registered `kStepped` and advance on a fixed `kPatternStepMs` grid of the shared clock (`pattern_stepper.h`), so their speed doesn't depend on the refresh rate. Each pattern keeps its own frame; crossfades compose the output separately. `test/test_scarfnet/pattern_timing/` checks that stepped patterns render identically at any refresh rate and that every other pattern is stateless — a new pattern that fails the latter needs `kStepped`.
 
 ### OtaManager (`include/OtaManager.h`, `src/OtaManager.cpp`)
 
 Peer-to-peer firmware updates over a temporary WiFi AP. In OTA mode the mesh is not started.
 
-**OTA mode**: hold the button at boot for 5 s (yellow blink countdown); releasing early cancels. The scarf starts as a Receiver.
+**OTA mode**: hold the button at boot for `kOtaHoldMs` (yellow blink countdown); releasing early cancels. The scarf starts as a Receiver.
 
 - **Receiver** (slow yellow blink): scans for a `scarfnet-ota-v{N}` AP, connects, fetches `/info`, and downloads and flashes the firmware if it is newer. LED feedback: orange during scan → white strobes on connect → red pulse speeding up during download → solid green on success.
-- **Server** (purple blink): hold the button 5 s while in Receiver mode. Starts a WPA2 AP on the ESP-NOW channel and serves the running firmware over HTTP (`/info` JSON metadata, `/firmware` raw binary), streaming it straight from flash. It serves one receiver at a time and drops a stalled one.
+- **Server** (purple blink): hold the button for `kOtaHoldMs` while in Receiver mode. Starts a WPA2 AP on the ESP-NOW channel and serves the running firmware over HTTP (`/info` JSON metadata, `/firmware` raw binary), streaming it straight from flash. It serves one receiver at a time and drops a stalled one.
 
 **Automatic updates**: a scarf in normal operation that has seen a peer on newer firmware (red sync blink) periodically scans the ESP-NOW channel for an OTA server in the background. If it finds one newer than itself it restarts into Receiver mode, and restarts back to normal if nothing installs in time. After failed attempts it backs off, waiting longer after boot each time up to a cap (`ota_auto.h`). To update a fleet: flash one scarf, let the others see it, then put it (or any updated scarf) into Server mode.
 

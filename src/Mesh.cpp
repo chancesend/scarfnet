@@ -136,8 +136,6 @@ void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len, cons
     const TimeDiffMs err = _clock.sampleError(pkt.currentTimeMs, signal.arrivalUs);
     const bool inRange   = _clock.isWarmedUp() && err <= kClockMaxDeviationMs && err >= -kClockMaxDeviationMs;
     const bool delayed   = inRange && !_delayGate.accept(nodeId, err);
-    if (kLogClockSamples && _clock.isWarmedUp())
-        Scarfnet::log("[SYNC][ERR] node=%u err=%dms %s", nodeId, (int)err, delayed ? "skip" : "use");
     if (!delayed)
         updateClock(pkt.currentTimeMs, signal.arrivalUs);
 

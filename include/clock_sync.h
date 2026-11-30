@@ -10,11 +10,11 @@
 // never runs backward. Hard-sets (warmup, jump to an ahead domain) take effect
 // at once.
 //
-// Rate discipline: a heartbeat timestamp is late by however long the sender
-// waited to transmit, which no constant can know — it grows with channel
-// congestion. Every late sample pulls the clock back a little, so the fleet's
-// shared clock runs slow. Crystals are far more accurate (±20 ppm) than that
-// drift (hundreds to thousands of ppm), so each scarf measures how fast the
+// A heartbeat's timestamp is late on arrival. updateFromArrival() compensates
+// the typical delay (kClockOneWayDelayUs), and Mesh skips samples delayed
+// further by channel congestion (delay_gate.h). Rate discipline is the
+// backstop for any bias left: crystals are far more accurate (±20 ppm) than
+// the drift a biased sample stream causes, so each scarf measures how fast the
 // network clock runs against its own crystal over a window and, when it's off
 // by more than crystal spread could explain, adds time back at a steady rate.
 
@@ -31,7 +31,7 @@ struct ClockSync {
     TimeDiffMs offset         = 0;     // target: millis() + offset == network time
     int        samples        = 0;     // heartbeats processed so far
     float      rateCorrection = 0.0f;  // network ms added per local ms (rate discipline)
-    bool       rateDiscipline = kClockRateDiscipline;
+    bool       rateDiscipline = true;   // tests turn it off to isolate other mechanisms
 
     enum class Action { Warmup, Track, JumpAhead, IgnoreBehind };
 

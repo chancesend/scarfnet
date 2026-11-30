@@ -342,8 +342,6 @@ void test_clock_sync_jump_ahead_is_immediate()
 }
 
 // ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Fleet: delivery delay must not make the shared clock run slow
 // ---------------------------------------------------------------------------
 
@@ -387,8 +385,7 @@ void test_clock_sync_fleet_clock_holds_real_time_with_delivery_delay()
 void test_clock_sync_fleet_clock_runs_slow_without_compensation()
 {
     // Documents the bug the arrival-time API fixes: treating the arrival
-    // time as the send time loses alpha × delay per packet. 4 ms is about what
-    // the field measurement implied once queueing in the loop was included.
+    // time as the send time loses alpha × delay per packet (4 ms here).
     int32_t early = fleetClockLossMs(false, 4000, 10);
     int32_t late  = fleetClockLossMs(false, 4000, 130);
     TEST_ASSERT_TRUE(late < early - 100);
@@ -421,7 +418,6 @@ struct RateFleet {
         for (int i = 0; i < N; ++i) {
             bootUs[i] = boots[i];
             ppm[i]    = crystalPpm[i];
-            cs[i].rateDiscipline = true;  // exercise it whatever the shipped default
         }
     }
 
@@ -491,7 +487,6 @@ void test_clock_sync_rate_correction_is_clamped()
 void test_clock_sync_jump_is_not_mistaken_for_drift()
 {
     ClockSync cs;
-    cs.rateDiscipline = true;
     TimeMs t = 10000;
     for (int i = 0; i < kClockWarmupSamples; ++i, t += 1000) cs.update(t, t);
     for (int i = 0; i < 60; ++i, t += 1000) cs.update(t, t);   // steady
