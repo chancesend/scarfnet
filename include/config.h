@@ -124,7 +124,7 @@ const int32_t  kClockDelayGateMs          = 2;
 // Rate discipline on/off (ClockSync::rateDiscipline defaults to this).
 const bool     kClockRateDiscipline       = true;
 // Log each heartbeat's clock-sample error ([SYNC][ERR]), for bench validation.
-const bool     kLogClockSamples           = true;
+const bool     kLogClockSamples           = false;
 
 // Rate discipline (clock_sync.h): over each window, measure how fast the
 // network clock runs against this scarf's crystal. Beyond the deadband — wider
