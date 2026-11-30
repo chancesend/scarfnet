@@ -74,6 +74,8 @@ private:
         int8_t  noiseFloorDbm;
         uint8_t channel;
         int64_t arrivalUs;  // esp_timer time the radio received it (see rx_hw_clock.h)
+        int64_t callbackUs; // DIAG: esp_timer in the receive callback
+        uint32_t hwBaseUs;  // DIAG: RxHwClock's learned offset at this packet
     };
     // Processes one received packet on the loop task.
     void handleReceived(const uint8_t* mac, const uint8_t* data, int len, const RxSignal& signal);

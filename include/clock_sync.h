@@ -31,6 +31,7 @@ struct ClockSync {
     TimeDiffMs offset         = 0;     // target: millis() + offset == network time
     int        samples        = 0;     // heartbeats processed so far
     float      rateCorrection = 0.0f;  // network ms added per local ms (rate discipline)
+    bool       rateDiscipline = kClockRateDiscipline;
 
     enum class Action { Warmup, Track, JumpAhead, IgnoreBehind };
 
@@ -63,9 +64,9 @@ struct ClockSync {
             return Action::IgnoreBehind;
 
         rebaseSlew(nowMs);
-        offset = offsetAdd(offset, rateSince(nowMs));
+        if (rateDiscipline) offset = offsetAdd(offset, rateSince(nowMs));
         offset = offsetAdd(offset, (TimeDiffMs)lroundf(kClockEmaAlpha * (float)diff));
-        disciplineRate(nowMs);
+        if (rateDiscipline) disciplineRate(nowMs);
         return Action::Track;
     }
 

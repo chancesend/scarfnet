@@ -27,6 +27,9 @@ public:
         return nowUs - (int64_t)(lag - base);
     }
 
+    // Learned gap between esp_timer and the radio timestamp, in µs.
+    uint32_t baseUs() const { return _prevMin < _curMin ? _prevMin : _curMin; }
+
 private:
     void observe(uint32_t lag)
     {

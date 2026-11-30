@@ -418,7 +418,11 @@ struct RateFleet {
     explicit RateFleet(const double (&crystalPpm)[N])
     {
         const int64_t boots[N] = {0, 1234000, 98765000, 4000000, 77000, 50000000};
-        for (int i = 0; i < N; ++i) { bootUs[i] = boots[i]; ppm[i] = crystalPpm[i]; }
+        for (int i = 0; i < N; ++i) {
+            bootUs[i] = boots[i];
+            ppm[i]    = crystalPpm[i];
+            cs[i].rateDiscipline = true;  // exercise it whatever the shipped default
+        }
     }
 
     int64_t localUs(int i, int64_t real) const
@@ -487,6 +491,7 @@ void test_clock_sync_rate_correction_is_clamped()
 void test_clock_sync_jump_is_not_mistaken_for_drift()
 {
     ClockSync cs;
+    cs.rateDiscipline = true;
     TimeMs t = 10000;
     for (int i = 0; i < kClockWarmupSamples; ++i, t += 1000) cs.update(t, t);
     for (int i = 0; i < 60; ++i, t += 1000) cs.update(t, t);   // steady

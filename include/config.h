@@ -117,6 +117,12 @@ const int64_t  kClockOneWayDelayUs        = 1100;
 // esp_timer (the minimum gap over the current and previous window).
 const uint32_t kRxHwClockWindowSamples    = 64;
 
+// Clock sync switches. Rate discipline is off until the radio-timestamp bias is
+// understood (it saturated at the cap on v205); the clock uses the receive
+// callback's time for arrival meanwhile, which v204 showed behaves.
+const bool     kClockRateDiscipline       = false;
+const bool     kClockUseRadioTimestamp    = false;
+
 // Rate discipline (clock_sync.h): over each window, measure how fast the
 // network clock runs against this scarf's crystal. Beyond the deadband — wider
 // than crystal spread (±20 ppm between scarves) — move the rate correction by

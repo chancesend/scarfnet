@@ -46,6 +46,11 @@ void Mesh::begin() {
     WiFi.mode(WIFI_STA);
     WiFi.disconnect(false);
 
+    // Modem sleep only sleeps the radio when associated with an AP, which ESP-NOW
+    // isn't, so it saves nothing here; the docs say rx_ctrl->timestamp is only
+    // precise without it.
+    esp_wifi_set_ps(WIFI_PS_NONE);
+
     // Fix the channel so all scarves can hear each other.
     esp_wifi_set_channel(kEspNowChannel, WIFI_SECOND_CHAN_NONE);
 
@@ -101,7 +106,11 @@ void Mesh::update() {
         slot.len = copyLen;
         slot.signal = {(int8_t)info->rx_ctrl->rssi, (int8_t)info->rx_ctrl->noise_floor,
                        (uint8_t)info->rx_ctrl->channel,
-                       self->_rxHwClock.arrivalUs(esp_timer_get_time(), info->rx_ctrl->timestamp)};
+                       0, 0, 0};
+        const int64_t cbUs = esp_timer_get_time();
+        slot.signal.arrivalUs  = self->_rxHwClock.arrivalUs(cbUs, info->rx_ctrl->timestamp);
+        slot.signal.callbackUs = cbUs;
+        slot.signal.hwBaseUs   = self->_rxHwClock.baseUs();
     });
 }
 
@@ -130,7 +139,18 @@ void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len, cons
     TimeMs now    = millis();
 
     bool isNew = _tracker.saw(nodeId, now);
-    updateClock(pkt.currentTimeMs, signal.arrivalUs);
+
+    // DIAG: this packet's clock-sample error against our current estimate,
+    // with arrival from the radio timestamp vs from the callback time.
+    if (_clock.isWarmedUp()) {
+        auto err = [&](int64_t atUs) {
+            return (int)offsetDiff(timeDiff(pkt.currentTimeMs, ClockSync::localMsAtSend(atUs)), _clock.offset);
+        };
+        Scarfnet::log("[SYNC][DIAG] node=%u errHw=%d errCb=%d lat=%d base=%u", nodeId,
+                      err(signal.arrivalUs), err(signal.callbackUs),
+                      (int)(signal.callbackUs - signal.arrivalUs), (unsigned)signal.hwBaseUs);
+    }
+    updateClock(pkt.currentTimeMs, kClockUseRadioTimestamp ? signal.arrivalUs : signal.callbackUs);
 
     if (kVerboseLogging)
         Scarfnet::log("[MESH][RCV node %u] ver=%u pattern=%s ci=%u rnd=%u ti=%u beat=%u/%u peerTime=%u myTime=%u",
