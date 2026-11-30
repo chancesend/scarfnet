@@ -90,6 +90,7 @@ static void cursorHome() { printf("\033[H"); }
 struct SimScarf {
     PatternManager pm;
     Leds           leds;
+    uint8_t        stripBrightness = 255;
     NodeId         nodeId;
     NodeFlashTable flashes;
     uint32_t       nextHeartbeat = 0;  // wall-clock ms when this scarf next "broadcasts"
@@ -214,7 +215,7 @@ int main()
             nodeInfo.lastPressId = lastPressId;
             nodeInfo.flashes    = s->flashes.entries;
             nodeInfo.flashCount = s->flashes.count;
-            s->pm.runCurrentPattern(s->leds, now, beat, nodeInfo);
+            s->stripBrightness = s->pm.runCurrentPattern(s->leds, now, beat, nodeInfo);
         }
 
         // ── Render ─────────────────────────────────────────────────────────────
@@ -255,6 +256,7 @@ int main()
             printf("\033[90mS%d\033[0m ", si + 1);
             for (int li = 0; li < kNumLeds; ++li) {
                 CRGB c = scarves[si]->leds[li];
+                c.nscale8_video(scarves[si]->stripBrightness);
                 printLed(c.r, c.g, c.b);
             }
             printf(" \n");

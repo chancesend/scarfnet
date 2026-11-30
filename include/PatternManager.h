@@ -31,9 +31,10 @@ public:
     // Returns the name of the currently active pattern.
     std::string getCurrentPattern();
 
-    // Renders the current pattern into leds using the given mesh timestamp and beat state.
-    void runCurrentPattern(Leds& leds, TimeMs nodeTimeMs, const BeatInfo& beat,
-                            const NodeInfo& nodeInfo);
+    // Renders the current pattern into leds using the given mesh timestamp and
+    // beat state. Returns the strip brightness to show them at (see PatternFcn).
+    uint8_t runCurrentPattern(Leds& leds, TimeMs nodeTimeMs, const BeatInfo& beat,
+                              const NodeInfo& nodeInfo);
 
     // Switches to a random pattern (excluding current) and updates the randomizer seed.
     void incrementPattern(Rnd randomizer);

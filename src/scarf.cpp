@@ -47,10 +47,11 @@ void Scarf::sendMessage()
     _taskSendMessage.setInterval(kHeartbeatIntervalMs + jitter);
     // This scarf's own state, once per heartbeat, so a monitor that attaches
     // mid-session (without resetting the scarf) has it within seconds.
-    Scarfnet::log("[MESH][TX] node=%u ver=%u pattern=%s ci=%u ti=%u beat=%u tap=%d peers=%u heap=%u mesh=%u rate=%dppm",
+    Scarfnet::log("[MESH][TX] node=%u ver=%u pattern=%s ci=%u ti=%u beat=%u tap=%d peers=%u heap=%u mesh=%u rate=%dppm fps=%u dither=%d",
                   pkt.id, pkt.version, pkt.pattern, pkt.changeIndex, pkt.tempoIndex,
                   pkt.beatIntervalMs, (int)_sync.tempo().tapMode, (unsigned)_mesh->nodeCount(),
-                  (unsigned)ESP.getFreeHeap(), pkt.currentTimeMs, _mesh->rateCorrectionPpm());
+                  (unsigned)ESP.getFreeHeap(), pkt.currentTimeMs, _mesh->rateCorrectionPpm(),
+                  (unsigned)FastLED.getFPS(), _stripController ? (int)_stripController->getDither() : -1);
     if (kVerboseLogging)
         Scarfnet::log("[SND] id=%u pattern=%s ci=%u time=%u rnd=%u ti=%u beat=%u/%u ver=%u",
                       pkt.id, pkt.pattern, pkt.changeIndex, pkt.currentTimeMs,
@@ -173,18 +174,18 @@ void Scarf::setup()
     _ledsReal.resize(kNumLeds);
     switch (ledType) {
         case kLedType_Adafruit:
-            FastLED.addLeds<ADAFRUIT, kLedPin>(_ledsReal.data(), _ledsReal.size());
+            _stripController = &FastLED.addLeds<ADAFRUIT, kLedPin>(_ledsReal.data(), _ledsReal.size());
             break;
         case kLedType_Bike:
-            FastLED.addLeds<BIKE, kLedPin>(_ledsReal.data(), _ledsReal.size());
+            _stripController = &FastLED.addLeds<BIKE, kLedPin>(_ledsReal.data(), _ledsReal.size());
             break;
         case kLedType_Amazon:
         default:
-            FastLED.addLeds<AMAZON, kLedPin>(_ledsReal.data(), _ledsReal.size());
+            _stripController = &FastLED.addLeds<AMAZON, kLedPin>(_ledsReal.data(), _ledsReal.size());
             break;
     }
 
-    FastLED.setMaxPowerInMilliWatts(kLedStripPowerLimitMw);
+    FastLED.setMaxPowerInMilliWatts(kBoardPowerLimitMw);
 
     _userScheduler.addTask(_taskSendMessage);
     _taskSendMessage.enable();
@@ -270,9 +271,14 @@ void Scarf::loop()
 
     EVERY_N_MILLISECONDS(kLedRefreshRateMs)
     {
-        showLEDs();
+        const uint8_t stripBrightness = showLEDs();
         showBuiltInLED();
-        FastLED.show();
+        // FastLED switches dithering off whenever its measured frame rate is
+        // under 100 fps (including at startup, when it reads 0) and never
+        // switches it back on; turn it back on once we're refreshing fast enough.
+        if (FastLED.getFPS() >= FL_DITHER_ENABLE_MIN_REFRESH_HZ && _stripController->getDither() != BINARY_DITHER)
+            _stripController->setDither(BINARY_DITHER);
+        FastLED.show(stripBrightness);  // power limiter and dithering apply on top
         // FastLED.show() power-scales every controller, built-in LED included;
         // re-show the built-in LED so it is exempt from the strip's power limit.
         _builtinLedController->showLeds(kBuiltinLedBrightness);
@@ -306,7 +312,7 @@ void Scarf::showBuiltInLED()
     for (auto& led : _builtinLED) led = color;
 }
 
-void Scarf::showLEDs()
+uint8_t Scarf::showLEDs()
 {
     NodeInfo nodeInfo {
         .nodeId = _mesh->nodeId(),
@@ -315,7 +321,7 @@ void Scarf::showLEDs()
         .flashCount = _nodeFlashes.count
     };
     
-    _patternManager->runCurrentPattern(
+    return _patternManager->runCurrentPattern(
         _ledsReal, 
         _mesh->timeMs(), 
         _sync.tempo().tempo.beatInfo(_timeMsec),

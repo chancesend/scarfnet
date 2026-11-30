@@ -23,8 +23,8 @@ std::string PatternManager::getCurrentPattern()
     return _currentPattern->first;
 }
 
-void PatternManager::runCurrentPattern(Leds& leds, TimeMs nodeTimeMs, const BeatInfo& beat,
-                                       const NodeInfo& nodeInfo)
+uint8_t PatternManager::runCurrentPattern(Leds& leds, TimeMs nodeTimeMs, const BeatInfo& beat,
+                                          const NodeInfo& nodeInfo)
 {
     PatternContext ctx;
     ctx.timeMs      = nodeTimeMs;
@@ -44,22 +44,30 @@ void PatternManager::runCurrentPattern(Leds& leds, TimeMs nodeTimeMs, const Beat
         PatternContext prevCtx  = ctx;
         prevCtx.rnd      = _previousRandomizer;
         prevCtx.localRnd = _previousLocalRnd;
-        _previousPattern->second(_prevLeds, prevCtx);
+        uint8_t prevBrightness = 255;
+        _previousPattern->second(_prevLeds, prevCtx, prevBrightness);
 
         // Render incoming pattern into leds.
         ctx.rnd      = _currentRandomizer;
         ctx.localRnd = _localRnd;
-        _currentPattern->second(leds, ctx);
+        uint8_t brightness = 255;
+        _currentPattern->second(leds, ctx, brightness);
 
-        // Blend: 0 = all outgoing, 255 = all incoming.
-        for (size_t i = 0; i < leds.size(); ++i)
-            leds[i] = blend(_prevLeds[i], leds[i], blendAmt);
-        return;
+        // The two patterns may want different strip brightness: bake each into
+        // its pixels for the short fade. 0 = all outgoing, 255 = all incoming.
+        for (size_t i = 0; i < leds.size(); ++i) {
+            CRGB prev = _prevLeds[i]; prev.nscale8_video(prevBrightness);
+            CRGB cur  = leds[i];      cur.nscale8_video(brightness);
+            leds[i] = blend(prev, cur, blendAmt);
+        }
+        return 255;
     }
 
     ctx.rnd      = _currentRandomizer;
     ctx.localRnd = _localRnd;
-    _currentPattern->second(leds, ctx);
+    uint8_t brightness = 255;
+    _currentPattern->second(leds, ctx, brightness);
+    return brightness;
 }
 
 void PatternManager::initPatterns()

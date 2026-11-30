@@ -15,11 +15,24 @@ const uint32_t kLongPressMs               = 1000;
 const uint32_t kExtraLongPressMs          = 7000;
 
 // ── Scarf: LED output ────────────────────────────────────────────────────────
-const uint32_t kLedRefreshRateMs          = 15;
+// Strip refresh period. FastLED only dithers brightness when show() runs at
+// ≥ 100 fps (FL_DITHER_ENABLE_MIN_REFRESH_HZ), and dithering is what keeps
+// slow, dim fades smooth between 8-bit steps; 5 ms ≈ 200 fps.
+const uint32_t kLedRefreshRateMs          = 5;
 const uint32_t kPaletteBlendRateMs        = 30;
 const uint32_t kPaletteTransitionMs       = 2000;
 const uint32_t kPatternTransitionMs       = 500;
-const uint32_t kLedStripPowerLimitMw      = 500;
+// Whole-scarf power budget (ESP32 + strip), enforced by FastLED's limiter.
+// FastLED counts the MCU as fixed draw (FL_MCU_POWER_MW in platformio.ini,
+// set to the ESP32's ~600 mW with the radio always listening) plus each LED's
+// dark current, and dims the strip to fit the rest. Bounded by:
+//   - the Atom Lite's input rating, 5 V @ 500 mA = 2.5 W, shared with the
+//     strip through the Grove port;
+//   - battery life, which must exceed 9 h. Worst case, strip at the cap all night:
+//       hours = mAh × 3.7 V × 0.88 (5 V boost efficiency) / kBoardPowerLimitMw
+//     5000 mAh: 1500 mW → 10.9 h, 1750 mW → 9.3 h, 2000 mW → 8.1 h.
+//     Real patterns average below the cap, so actual life is longer.
+const uint32_t kBoardPowerLimitMw         = 1500;
 // The built-in LED is re-shown after FastLED's power limiting, so it keeps
 // this brightness however dim the strip is scaled.
 const uint8_t  kBuiltinLedBrightness      = 128;

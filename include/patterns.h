@@ -29,7 +29,11 @@ struct PatternContext {
     int       flashCount;                      // valid entries in recentFlashes
 };
 
-typedef std::function<void(Leds&, const PatternContext&)> PatternFcn;
+// `stripBrightness` arrives as 255. A pattern that dims the whole strip
+// evenly can leave its colours at full brightness and set this instead: it
+// becomes FastLED's global brightness, which keeps full colour precision and
+// is temporally dithered between 8-bit steps, so slow fades stay smooth.
+typedef std::function<void(Leds&, const PatternContext&, uint8_t& stripBrightness)> PatternFcn;
 typedef std::pair<std::string, PatternFcn> NamedPattern;
 typedef std::vector<NamedPattern> PatternList;
 
@@ -95,7 +99,7 @@ void firework(Leds& leds, const PatternContext& ctx);
 void colorwaves(Leds& leds, const PatternContext& ctx);
 void cylon(Leds& leds, const PatternContext& ctx);
 void fractal(Leds& leds, int32_t timeMs, const CRGBPalette16& palette, const BeatInfo& beat, uint8_t spatialScale, Rnd rnd);
-void breathe(Leds& leds, int32_t timeMs, const CRGBPalette16& palette, const BeatInfo& beat, int32_t periodMs, uint8_t hueSpeed, Rnd rnd);
+void breathe(Leds& leds, uint8_t& stripBrightness, int32_t timeMs, const CRGBPalette16& palette, const BeatInfo& beat, int32_t periodMs, uint8_t hueSpeed, Rnd rnd);
 void sparkle(Leds& leds, const PatternContext& ctx);
 void dance(Leds& leds, int32_t timeMs, const CRGBPalette16& palette, const BeatInfo& beat, uint8_t hueSpeed, uint8_t macroPeriod, Rnd localRnd);
 void generative(Leds& leds, int32_t timeMs, const CRGBPalette16& palette, const BeatInfo& beat, Rnd rnd, Rnd localRnd);

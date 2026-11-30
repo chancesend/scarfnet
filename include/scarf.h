@@ -45,7 +45,8 @@ public:
     bool isInOtaMode() const { return _otaManager && _otaManager->isActive(); }
 
 private:
-    void showLEDs();
+    // Renders the current pattern; returns the strip brightness to show it at.
+    uint8_t showLEDs();
     void showBuiltInLED();
     void updateTime();
     void processEvent(const ObservableButton::Event& event);
@@ -79,6 +80,7 @@ private:
     Leds _builtinLED;
     // Kept to re-show the built-in LED after FastLED.show() power-scales it.
     CLEDController* _builtinLedController {nullptr};
+    CLEDController* _stripController      {nullptr};
 
     Scheduler _userScheduler;
 
