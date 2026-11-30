@@ -47,7 +47,8 @@ public:
 private:
     // Renders the current pattern; returns the strip brightness to show it at.
     uint8_t showLEDs();
-    void showBuiltInLED();
+    // The built-in LED's indicator colour for this frame.
+    CRGB builtInLedColor();
     void updateTime();
     void processEvent(const ObservableButton::Event& event);
 

@@ -22,6 +22,12 @@ const uint32_t kLedRefreshRateMs          = 5;
 const uint32_t kPaletteBlendRateMs        = 30;
 const uint32_t kPaletteTransitionMs       = 2000;
 const uint32_t kPatternTransitionMs       = 500;
+// Patterns that build on their previous frame advance in ticks of this length
+// (pattern_stepper.h), the frame period they were tuned at, so their speed
+// doesn't depend on kLedRefreshRateMs. After a stall, at most this many
+// missed ticks are caught up; beyond that the pattern resyncs to now.
+const uint32_t kPatternStepMs             = 15;
+const uint32_t kPatternMaxCatchUpTicks    = 4;
 // Whole-scarf power budget (ESP32 + strip), enforced by FastLED's limiter.
 // FastLED counts the MCU as fixed draw (FL_MCU_POWER_MW in platformio.ini,
 // set to the ESP32's ~600 mW with the radio always listening) plus each LED's
@@ -33,9 +39,9 @@ const uint32_t kPatternTransitionMs       = 500;
 //     5000 mAh: 1500 mW → 10.9 h, 1750 mW → 9.3 h, 2000 mW → 8.1 h.
 //     Real patterns average below the cap, so actual life is longer.
 const uint32_t kBoardPowerLimitMw         = 1500;
-// The built-in LED is re-shown after FastLED's power limiting, so it keeps
-// this brightness however dim the strip is scaled.
-const uint8_t  kBuiltinLedBrightness      = 128;
+// The built-in LED is sent on its own, outside FastLED's frame and power
+// limiter, at this brightness (see Scarf::loop).
+const uint8_t  kBuiltinLedBrightness      = 30;
 // Pause before restarting after the LED type changes, so the log line flushes.
 const uint32_t kLedTypeRestartDelayMs     = 1000;
 

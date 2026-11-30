@@ -14,6 +14,8 @@
 #include "rx_queue/test_rx_queue.h"
 #include "patterns/test_patterns.h"
 #include "patterns/test_cylon.h"
+#include "pattern_timing/test_pattern_stepper.h"
+#include "pattern_timing/test_pattern_timing.h"
 #include "sync/test_sync.h"
 #include "sync_controller/test_sync_controller.h"
 #include "tap_tempo/test_tap_tempo.h"
@@ -41,6 +43,8 @@ int main( int argc, char **argv) {
     rx_queue_tests();
     patterns_tests();
     cylon_tests();
+    pattern_stepper_tests();
+    pattern_timing_tests();
     sync_tests();
     sync_controller_tests();
     tap_tempo_tests();

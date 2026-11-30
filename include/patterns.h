@@ -34,7 +34,14 @@ struct PatternContext {
 // becomes FastLED's global brightness, which keeps full colour precision and
 // is temporally dithered between 8-bit steps, so slow fades stay smooth.
 typedef std::function<void(Leds&, const PatternContext&, uint8_t& stripBrightness)> PatternFcn;
-typedef std::pair<std::string, PatternFcn> NamedPattern;
+struct NamedPattern {
+    std::string name;
+    PatternFcn  render;
+    // Builds on its previous frame (fades, trails, per-frame random pops), so
+    // it advances on a fixed kPatternStepMs grid (pattern_stepper.h) instead of
+    // once per refresh. Stateless patterns render every refresh.
+    bool        stepped = false;
+};
 typedef std::vector<NamedPattern> PatternList;
 
 // ── Shared pattern utilities ─────────────────────────────────────────────────

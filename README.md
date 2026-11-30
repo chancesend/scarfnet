@@ -190,6 +190,8 @@ Polls the button on a `TaskScheduler` task, debounces it (`button_debouncer.h`),
 
 Owns the pattern list (`src/patterns.cpp`, `src/patterns/*.cpp`) and the active pattern, crossfades between patterns and palettes, and picks the next pattern with a bias toward ones not seen recently. Patterns render from the synced clock and the shared randomizer, so every scarf draws the same thing; `localRnd` adds per-scarf variation.
 
+The strip refreshes every `kLedRefreshRateMs` (5 ms, so FastLED dithers). Patterns that build on their previous frame — fades, trails, blends into the last frame, per-frame random pops — are registered `kStepped` and advance on a fixed `kPatternStepMs` (15 ms) grid of the shared clock (`pattern_stepper.h`), so their speed doesn't depend on the refresh rate. Each pattern keeps its own frame; crossfades compose the output separately. `test/test_scarfnet/pattern_timing/` checks that stepped patterns render identically at any refresh rate and that every other pattern is stateless — a new pattern that fails the latter needs `kStepped`.
+
 ### OtaManager (`include/OtaManager.h`, `src/OtaManager.cpp`)
 
 Peer-to-peer firmware updates over a temporary WiFi AP. In OTA mode the mesh is not started.

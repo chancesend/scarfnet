@@ -5,6 +5,7 @@
 #include "palettes.h"
 #include "config.h"
 #include "transition.h"
+#include "pattern_stepper.h"
 #include <cstdint>
 #include <memory>
 
@@ -48,21 +49,28 @@ public:
     void blendPalette(TimeMs nodeTimeMs);
 
 private:
+    // One pattern being rendered, with its own frame. A pattern that builds on
+    // its previous frame needs that frame to be only its own: the cross-fade
+    // output is composed separately and never written back.
+    struct Track {
+        PatternList::iterator pattern;
+        Rnd            rnd        {0};
+        Rnd            localRnd   {0};  // re-randomized locally on each pattern/seed change
+        Leds           leds;
+        uint8_t        brightness {255};
+        PatternStepper stepper;
+    };
+
     void initPatterns();
+    void render(Track& track, PatternContext ctx, TimeMs nodeTimeMs, size_t ledCount);
 
     PatternList _patterns;
-    PatternList::iterator _currentPattern;
     CRGBPalette16 _currentPalette {CRGB::Black};
     CRGBPalette16 _targetPalette {RainbowColors_p};
-    Rnd _currentRandomizer {0};
-    Rnd _localRnd          {0};  // re-randomized locally on each pattern/seed change
 
-    // Pattern cross-fade: previous pattern state retained until transition completes.
-    PatternList::iterator _previousPattern;
-    Rnd        _previousRandomizer {0};
-    Rnd        _previousLocalRnd   {0};
+    Track      _current;
+    Track      _previous;  // outgoing pattern, kept until the cross-fade completes
     Transition _patternFade {kPatternTransitionMs};
-    Leds       _prevLeds;  // outgoing pattern's frame during the fade
 
     // Palette cross-fade: lerp from _prevPalette → _targetPalette over kPaletteTransitionMs.
     // Armed on boot so the palette fades in immediately.

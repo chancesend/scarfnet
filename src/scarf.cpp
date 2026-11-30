@@ -186,6 +186,9 @@ void Scarf::setup()
     }
 
     FastLED.setMaxPowerInMilliWatts(kBoardPowerLimitMw);
+    // From here on the built-in LED is sent separately (see loop), so its
+    // indicator never takes power budget from the strip.
+    _builtinLedController->setEnabled(false);
 
     _userScheduler.addTask(_taskSendMessage);
     _taskSendMessage.enable();
@@ -272,16 +275,21 @@ void Scarf::loop()
     EVERY_N_MILLISECONDS(kLedRefreshRateMs)
     {
         const uint8_t stripBrightness = showLEDs();
-        showBuiltInLED();
         // FastLED switches dithering off whenever its measured frame rate is
         // under 100 fps (including at startup, when it reads 0) and never
         // switches it back on; turn it back on once we're refreshing fast enough.
         if (FastLED.getFPS() >= FL_DITHER_ENABLE_MIN_REFRESH_HZ && _stripController->getDither() != BINARY_DITHER)
             _stripController->setDither(BINARY_DITHER);
+        // FastLED's power limiter totals every controller, so a lit built-in LED
+        // would dim the strip. Keep it black (dark current only) and disabled
+        // (not sent) through the strip's frame, then send it on its own.
+        for (auto& led : _builtinLED) led = CRGB::Black;
         FastLED.show(stripBrightness);  // power limiter and dithering apply on top
-        // FastLED.show() power-scales every controller, built-in LED included;
-        // re-show the built-in LED so it is exempt from the strip's power limit.
+        const CRGB indicator = builtInLedColor();
+        for (auto& led : _builtinLED) led = indicator;
+        _builtinLedController->setEnabled(true);
         _builtinLedController->showLeds(kBuiltinLedBrightness);
+        _builtinLedController->setEnabled(false);
     }
     EVERY_N_MILLISECONDS(kPaletteBlendRateMs)
     {
@@ -294,7 +302,7 @@ void Scarf::updateTime()
     _timeMsec = _mesh->timeMs();
 }
 
-void Scarf::showBuiltInLED()
+CRGB Scarf::builtInLedColor()
 {
     uint32_t now = millis();
     const TempoSync& tempo = _sync.tempo();
@@ -308,8 +316,7 @@ void Scarf::showBuiltInLED()
         .meshTimeMs       = _timeMsec,
         .newerVersionSeen = _sync.newerVersionSeen(),
     };
-    CRGB color = builtinLedColor(state);
-    for (auto& led : _builtinLED) led = color;
+    return builtinLedColor(state);
 }
 
 uint8_t Scarf::showLEDs()

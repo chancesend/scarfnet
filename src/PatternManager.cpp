@@ -2,6 +2,7 @@
 #include "config.h"
 #include "log.h"
 
+#include <algorithm>
 #include <string>
 
 
@@ -10,7 +11,7 @@ namespace Scarfnet {
 PatternManager::PatternManager()
 {
     initPatterns();
-    _previousPattern = _patterns.begin();
+    _previous.pattern = _patterns.begin();
 }
 
 PatternManager::~PatternManager()
@@ -20,7 +21,22 @@ PatternManager::~PatternManager()
 
 std::string PatternManager::getCurrentPattern()
 {
-    return _currentPattern->first;
+    return _current.pattern->name;
+}
+
+void PatternManager::render(Track& track, PatternContext ctx, TimeMs nodeTimeMs, size_t ledCount)
+{
+    if (track.leds.size() != ledCount) track.leds.assign(ledCount, CRGB::Black);
+    ctx.rnd      = track.rnd;
+    ctx.localRnd = track.localRnd;
+    auto renderAt = [&](TimeMs atMs) {
+        ctx.timeMs = atMs;
+        uint8_t brightness = 255;
+        track.pattern->render(track.leds, ctx, brightness);
+        track.brightness = brightness;
+    };
+    if (track.pattern->stepped) track.stepper.advance(nodeTimeMs, renderAt);
+    else                        renderAt(nodeTimeMs);
 }
 
 uint8_t PatternManager::runCurrentPattern(Leds& leds, TimeMs nodeTimeMs, const BeatInfo& beat,
@@ -35,46 +51,31 @@ uint8_t PatternManager::runCurrentPattern(Leds& leds, TimeMs nodeTimeMs, const B
     ctx.flashCount  = nodeInfo.flashCount;
     for (int i = 0; i < nodeInfo.flashCount; i++) ctx.recentFlashes[i] = nodeInfo.flashes[i];
 
+    render(_current, ctx, nodeTimeMs, leds.size());
+
     // Cross-fade: blend outgoing pattern into incoming over kPatternTransitionMs.
     uint8_t blendAmt;
     if (_patternFade.step(nodeTimeMs, blendAmt)) {
-        // Render outgoing pattern into a scratch buffer, cleared each frame.
-        // assign() reuses its capacity, so no allocation after the first fade.
-        _prevLeds.assign(leds.size(), CRGB::Black);
-        PatternContext prevCtx  = ctx;
-        prevCtx.rnd      = _previousRandomizer;
-        prevCtx.localRnd = _previousLocalRnd;
-        uint8_t prevBrightness = 255;
-        _previousPattern->second(_prevLeds, prevCtx, prevBrightness);
-
-        // Render incoming pattern into leds.
-        ctx.rnd      = _currentRandomizer;
-        ctx.localRnd = _localRnd;
-        uint8_t brightness = 255;
-        _currentPattern->second(leds, ctx, brightness);
-
-        // The two patterns may want different strip brightness: bake each into
-        // its pixels for the short fade. 0 = all outgoing, 255 = all incoming.
+        render(_previous, ctx, nodeTimeMs, leds.size());
+        // The two may want different strip brightness: bake each into its
+        // pixels for the short fade. 0 = all outgoing, 255 = all incoming.
         for (size_t i = 0; i < leds.size(); ++i) {
-            CRGB prev = _prevLeds[i]; prev.nscale8_video(prevBrightness);
-            CRGB cur  = leds[i];      cur.nscale8_video(brightness);
+            CRGB prev = _previous.leds[i]; prev.nscale8_video(_previous.brightness);
+            CRGB cur  = _current.leds[i];  cur.nscale8_video(_current.brightness);
             leds[i] = blend(prev, cur, blendAmt);
         }
         return 255;
     }
 
-    ctx.rnd      = _currentRandomizer;
-    ctx.localRnd = _localRnd;
-    uint8_t brightness = 255;
-    _currentPattern->second(leds, ctx, brightness);
-    return brightness;
+    std::copy(_current.leds.begin(), _current.leds.end(), leds.begin());  // in place: FastLED holds leds.data()
+    return _current.brightness;
 }
 
 void PatternManager::initPatterns()
 {
     Scarfnet::log("initPatterns()");
     _patterns = getPatternList();
-    _currentPattern = _patterns.begin();
+    _current.pattern = _patterns.begin();
     _lastUsed.assign(_patterns.size(), 0);
     _selectCount = 0;
 }
@@ -86,7 +87,7 @@ void PatternManager::incrementPattern(Rnd randomizer)
     // unseen for N presses has (N+1)x the weight of one just shown. All patterns
     // start equal (weight 1) and the current pattern is always excluded.
     size_t n   = _patterns.size();
-    size_t cur = (size_t)(_currentPattern - _patterns.begin());
+    size_t cur = (size_t)(_current.pattern - _patterns.begin());
 
     uint32_t totalWeight = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -107,37 +108,38 @@ void PatternManager::incrementPattern(Rnd randomizer)
     _lastUsed[chosen] = _selectCount;
 
     auto newPattern = _patterns.begin() + (ptrdiff_t)chosen;
-    Scarfnet::log("Scarf::incrementPattern(). Changing pattern to %s", newPattern->first.c_str());
-    changePatternFromString(newPattern->first, randomizer);
+    Scarfnet::log("Scarf::incrementPattern(). Changing pattern to %s", newPattern->name.c_str());
+    changePatternFromString(newPattern->name, randomizer);
 }
 
 void PatternManager::samePatternDifferentRandomizer(Rnd randomizer)
 {
-    Scarfnet::log("Scarf::samePatternDifferentRandomizer(). Keeping pattern at %s", _currentPattern->first.c_str());
-    changePatternFromString(_currentPattern->first, randomizer);
+    Scarfnet::log("Scarf::samePatternDifferentRandomizer(). Keeping pattern at %s", _current.pattern->name.c_str());
+    changePatternFromString(_current.pattern->name, randomizer);
 }
 
 bool PatternManager::changePatternFromString(const std::string &pattern, Rnd randomizer)
 {
     auto found = std::find_if(_patterns.begin(), _patterns.end(), [pattern](const NamedPattern &it) -> bool
-                                { return (pattern == it.first); });
+                                { return (pattern == it.name); });
     if (found != _patterns.end())
     {
-        _previousPattern    = _currentPattern;
-        _previousRandomizer = _currentRandomizer;
-        _previousLocalRnd   = _localRnd;
+        // The outgoing pattern keeps its frame and timing through the fade; the
+        // incoming one starts from that frame (as a stateful pattern always has).
+        _previous = _current;
         _patternFade.begin();
 
         _prevPalette    = _currentPalette;
         _paletteFade.begin();
 
-        _currentPattern    = found;
-        _currentRandomizer = randomizer;
-        _localRnd          = (Rnd)random16();  // fresh per-device seed; varies between scarves
-        _targetPalette     = getColorPalette(randomizer);
+        _current.pattern  = found;
+        _current.rnd      = randomizer;
+        _current.localRnd = (Rnd)random16();  // fresh per-device seed; varies between scarves
+        _current.stepper.reset();
+        _targetPalette    = getColorPalette(randomizer);
         Scarfnet::log("Changing pattern: %s (randomizer %i localRnd %u palette=%s)",
-                      found->first.c_str(), _currentRandomizer, _localRnd,
-                      getPaletteName(_currentRandomizer));
+                      found->name.c_str(), _current.rnd, _current.localRnd,
+                      getPaletteName(_current.rnd));
         return true;
     }
     else
