@@ -104,13 +104,27 @@ const int      kClockWarmupSamples        = 3;
 // clock domain: jump to it if ahead, ignore it if behind (see clock_sync.h).
 const int32_t  kClockMaxDeviationMs       = 5000;
 
-// Radio time from esp_now_send() to the receive callback. A heartbeat's
-// timestamp is this old when it arrives; uncompensated, every received packet
-// pulls the network clock back by alpha × the delay and the fleet's shared
-// clock runs slow (measured: −0.17% with 6 scarves). Arrival is stamped in the
-// receive callback, so time queued for the loop doesn't count. Microseconds so
-// it can be tuned finer than the millisecond clock.
-const int64_t  kClockOneWayDelayUs        = 1850;
+// Time from a heartbeat being stamped to the radio receiving it. A timestamp
+// is this old on arrival; uncompensated, every received packet pulls the
+// network clock back by alpha × the delay and the fleet's shared clock runs
+// slow (measured: −0.157% with 6 scarves). Arrival is the radio's receive
+// timestamp (rx_hw_clock.h), so only the sending side counts: ~1.1 ms on air
+// for a heartbeat at 1 Mbps, plus however long the sender waits for a clear
+// channel, which varies with congestion — rate discipline in ClockSync
+// absorbs what this constant misses.
+const int64_t  kClockOneWayDelayUs        = 1100;
+// Samples per window when learning the radio timestamp's offset from
+// esp_timer (the minimum gap over the current and previous window).
+const uint32_t kRxHwClockWindowSamples    = 64;
+
+// Rate discipline (clock_sync.h): over each window, measure how fast the
+// network clock runs against this scarf's crystal. Beyond the deadband — wider
+// than crystal spread (±20 ppm between scarves) — move the rate correction by
+// gain × the measured drift, up to the max.
+const uint32_t kClockRateWindowMs         = 120000;
+const float    kClockRateDeadbandPpm      = 50.0f;
+const float    kClockRateGain             = 0.5f;
+const float    kClockRateMaxPpm           = 5000.0f;
 
 // Weight of each new in-range sample in the offset estimate.
 const float    kClockEmaAlpha             = 0.4f;

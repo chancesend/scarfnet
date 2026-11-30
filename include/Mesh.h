@@ -16,6 +16,7 @@
 #include "heartbeat_framer.h"
 #include "node_tracker.h"
 #include "rx_queue.h"
+#include "rx_hw_clock.h"
 #include "log.h"
 
 namespace Scarfnet {
@@ -48,6 +49,8 @@ public:
     TimeMs timeMs()    const;
     // Mesh time corresponding to an earlier local millis() reading.
     TimeMs timeMsAt(TimeMs localMs) const { return _clock.timeMs(localMs); }
+    // Rate-discipline correction currently applied, in ppm (see clock_sync.h).
+    int rateCorrectionPpm() const { return (int)lroundf(_clock.rateCorrection * 1e6f); }
 
     // Number of peer nodes currently tracked (excludes self).
     size_t nodeCount() const { return _tracker.count(); }
@@ -70,7 +73,7 @@ private:
         int8_t  rssiDbm;
         int8_t  noiseFloorDbm;
         uint8_t channel;
-        int64_t arrivalUs;  // esp_timer_get_time() in the receive callback, before any queueing
+        int64_t arrivalUs;  // esp_timer time the radio received it (see rx_hw_clock.h)
     };
     // Processes one received packet on the loop task.
     void handleReceived(const uint8_t* mac, const uint8_t* data, int len, const RxSignal& signal);
@@ -83,6 +86,7 @@ private:
     ScarfNetId  _scarfNetId = kDefaultScarfNetId;
     ClockSync   _clock;
     NodeTracker _tracker;
+    RxHwClock   _rxHwClock;  // receive callback (WiFi task) only
 
     ReceivedCb _receivedCb;
     NodeCb     _joinedCb;

@@ -367,7 +367,7 @@ static int32_t fleetClockLossMs(bool compensate, int64_t delayUs, int rounds)
             for (int to = 0; to < N; ++to) {
                 if (to == from) continue;
                 int64_t atUs = localUs(to, arrivalUs);
-                if (compensate) cs[to].updateFromArrival(stamped, atUs);
+                if (compensate) cs[to].updateFromArrival(stamped, atUs, (TimeMs)(atUs / 1000));
                 else            cs[to].update(stamped, (TimeMs)(atUs / 1000));
             }
         }
@@ -403,8 +403,104 @@ void test_clock_sync_local_ms_at_send_subtracts_delay_in_us()
     TEST_ASSERT_EQUAL_UINT32(5000, ClockSync::localMsAtSend(sentAt5000Us + 999));
 }
 
+// ---------------------------------------------------------------------------
+// Rate discipline: the shared clock keeps real time whatever the send delay
+// ---------------------------------------------------------------------------
+
+struct RateFleet {
+    static const int N = 6;
+    ClockSync cs[N];
+    int64_t   bootUs[N];
+    double    ppm[N];      // crystal error: local runs (1 + ppm·1e-6) × real
+    int64_t   realUs = 100000000;
+    uint32_t  rng    = 12345;
+
+    explicit RateFleet(const double (&crystalPpm)[N])
+    {
+        const int64_t boots[N] = {0, 1234000, 98765000, 4000000, 77000, 50000000};
+        for (int i = 0; i < N; ++i) { bootUs[i] = boots[i]; ppm[i] = crystalPpm[i]; }
+    }
+
+    int64_t localUs(int i, int64_t real) const
+    {
+        return (int64_t)((double)(real - bootUs[i]) * (1.0 + ppm[i] * 1e-6));
+    }
+    TimeMs networkMs(int i) const { return cs[i].timeMs((TimeMs)(localUs(i, realUs) / 1000)); }
+
+    // One heartbeat from every scarf; each takes `fixedDelayUs` plus up to
+    // `jitterUs` from stamping to reception (waiting for a clear channel).
+    void round(int64_t fixedDelayUs, int64_t jitterUs)
+    {
+        for (int from = 0; from < N; ++from) {
+            realUs += 5000000 / N;
+            TimeMs stamped = networkMs(from);
+            rng = rng * 1103515245u + 12345u;
+            int64_t airUs = realUs + fixedDelayUs + (jitterUs ? (int64_t)((rng >> 8) % (uint32_t)jitterUs) : 0);
+            for (int to = 0; to < N; ++to) {
+                if (to == from) continue;
+                int64_t atUs = localUs(to, airUs);
+                cs[to].updateFromArrival(stamped, atUs, (TimeMs)(atUs / 1000));
+            }
+        }
+    }
+
+    // Network time minus real time on scarf 0, in ms.
+    int32_t errorMs() const { return (int32_t)(networkMs(0) - (TimeMs)(realUs / 1000)); }
+};
+
+void test_clock_sync_rate_discipline_holds_real_time_under_send_delays()
+{
+    // Sends wait 0–20 ms for a clear channel on top of the airtime the
+    // constant covers: ~10 ms of uncompensated delay, which on its own runs
+    // the shared clock ~0.3% slow.
+    const double crystals[RateFleet::N] = {12, -8, 15, -15, 3, -3};
+    RateFleet f(crystals);
+    for (int r = 0; r < 12 * 30; ++r) f.round(kClockOneWayDelayUs, 20000);  // 30 min to settle
+    int32_t before = f.errorMs();
+    for (int r = 0; r < 12 * 10; ++r) f.round(kClockOneWayDelayUs, 20000);  // then 10 more
+    int32_t drift = f.errorMs() - before;
+    // Within the deadband: 10 min at kClockRateDeadbandPpm, with margin.
+    TEST_ASSERT_INT32_WITHIN((int32_t)(600.0f * kClockRateDeadbandPpm / 1000.0f * 2), 0, drift);
+    TEST_ASSERT_TRUE(f.cs[0].rateCorrection > 0.0f);  // it's adding time back
+}
+
+void test_clock_sync_rate_discipline_ignores_crystal_spread()
+{
+    // Delay exactly compensated: the only rate differences are crystals, well
+    // inside the deadband, so nobody applies a correction.
+    const double crystals[RateFleet::N] = {20, -20, 10, -10, 5, 0};
+    RateFleet f(crystals);
+    for (int r = 0; r < 12 * 20; ++r) f.round(kClockOneWayDelayUs, 0);
+    for (int i = 0; i < RateFleet::N; ++i)
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, f.cs[i].rateCorrection);
+}
+
+void test_clock_sync_rate_correction_is_clamped()
+{
+    const double crystals[RateFleet::N] = {0, 0, 0, 0, 0, 0};
+    RateFleet f(crystals);
+    for (int r = 0; r < 12 * 30; ++r) f.round(kClockOneWayDelayUs + 400000, 0);  // absurd 0.4 s delay
+    for (int i = 0; i < RateFleet::N; ++i)
+        TEST_ASSERT_TRUE(f.cs[i].rateCorrection <= kClockRateMaxPpm * 1e-6f + 1e-9f);
+}
+
+void test_clock_sync_jump_is_not_mistaken_for_drift()
+{
+    ClockSync cs;
+    TimeMs t = 10000;
+    for (int i = 0; i < kClockWarmupSamples; ++i, t += 1000) cs.update(t, t);
+    for (int i = 0; i < 60; ++i, t += 1000) cs.update(t, t);   // steady
+    cs.update(t + 20000, t);                                   // far-ahead domain: jump
+    for (int i = 0; i < 300; ++i, t += 1000) cs.update(t + 20000, t);  // steady again, > a window
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, cs.rateCorrection);
+}
+
 void clock_sync_tests()
 {
+    RUN_TEST(test_clock_sync_rate_discipline_holds_real_time_under_send_delays);
+    RUN_TEST(test_clock_sync_rate_discipline_ignores_crystal_spread);
+    RUN_TEST(test_clock_sync_rate_correction_is_clamped);
+    RUN_TEST(test_clock_sync_jump_is_not_mistaken_for_drift);
     RUN_TEST(test_clock_sync_local_ms_at_send_subtracts_delay_in_us);
     RUN_TEST(test_clock_sync_fleet_clock_holds_real_time_with_delivery_delay);
     RUN_TEST(test_clock_sync_fleet_clock_runs_slow_without_compensation);

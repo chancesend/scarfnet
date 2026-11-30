@@ -11,6 +11,7 @@
 #include "ota/test_ota_ssid.h"
 #include "ota_auto/test_ota_auto.h"
 #include "rx_queue/test_rx_queue.h"
+#include "rx_hw_clock/test_rx_hw_clock.h"
 #include "patterns/test_patterns.h"
 #include "patterns/test_cylon.h"
 #include "sync/test_sync.h"
@@ -37,6 +38,7 @@ int main( int argc, char **argv) {
     ota_ssid_tests();
     ota_auto_tests();
     rx_queue_tests();
+    rx_hw_clock_tests();
     patterns_tests();
     cylon_tests();
     sync_tests();

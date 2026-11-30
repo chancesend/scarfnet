@@ -100,7 +100,8 @@ void Mesh::update() {
         memcpy(slot.data, data, copyLen);
         slot.len = copyLen;
         slot.signal = {(int8_t)info->rx_ctrl->rssi, (int8_t)info->rx_ctrl->noise_floor,
-                       (uint8_t)info->rx_ctrl->channel, esp_timer_get_time()};
+                       (uint8_t)info->rx_ctrl->channel,
+                       self->_rxHwClock.arrivalUs(esp_timer_get_time(), info->rx_ctrl->timestamp)};
     });
 }
 
@@ -150,7 +151,7 @@ void Mesh::updateClock(TimeMs pktCurrentTimeMs, int64_t arrivalUs) {
     TimeDiffMs rawDelta = timeDiff(pktCurrentTimeMs, ClockSync::localMsAtSend(arrivalUs));
     TimeDiffMs before   = _clock.offset;
 
-    switch (_clock.updateFromArrival(pktCurrentTimeMs, arrivalUs)) {
+    switch (_clock.updateFromArrival(pktCurrentTimeMs, arrivalUs, millis())) {
         case ClockSync::Action::Warmup:
             Scarfnet::log("[SYNC] warmup %d/%d offset=%dms",
                           _clock.samples, kClockWarmupSamples, (int)rawDelta);

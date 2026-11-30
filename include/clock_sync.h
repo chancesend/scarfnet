@@ -9,6 +9,14 @@
 // slow-down of the animation rather than a visible skip, and the synced clock
 // never runs backward. Hard-sets (warmup, jump to an ahead domain) take effect
 // at once.
+//
+// Rate discipline: a heartbeat timestamp is late by however long the sender
+// waited to transmit, which no constant can know — it grows with channel
+// congestion. Every late sample pulls the clock back a little, so the fleet's
+// shared clock runs slow. Crystals are far more accurate (±20 ppm) than that
+// drift (hundreds to thousands of ppm), so each scarf measures how fast the
+// network clock runs against its own crystal over a window and, when it's off
+// by more than crystal spread could explain, adds time back at a steady rate.
 
 #include <stdint.h>
 #include <cmath>
@@ -20,18 +28,21 @@
 namespace Scarfnet {
 
 struct ClockSync {
-    TimeDiffMs offset  = 0;  // target: millis() + offset == network time
-    int        samples = 0;  // heartbeats processed so far
+    TimeDiffMs offset         = 0;     // target: millis() + offset == network time
+    int        samples        = 0;     // heartbeats processed so far
+    float      rateCorrection = 0.0f;  // network ms added per local ms (rate discipline)
 
     enum class Action { Warmup, Track, JumpAhead, IgnoreBehind };
 
     // Feed one peer timestamp. localMs is millis() at the instant the peer
-    // stamped it. Returns what was done with the sample.
-    Action update(TimeMs peerTimeMs, TimeMs localMs) {
+    // stamped it; nowMs is millis() now (defaults to the same instant).
+    // Returns what was done with the sample.
+    Action update(TimeMs peerTimeMs, TimeMs localMs) { return update(peerTimeMs, localMs, localMs); }
+    Action update(TimeMs peerTimeMs, TimeMs localMs, TimeMs nowMs) {
         TimeDiffMs rawDelta = timeDiff(peerTimeMs, localMs);
 
         if (samples < kClockWarmupSamples) {
-            hardSet(rawDelta, localMs);
+            hardSet(rawDelta, nowMs);
             ++samples;
             return Action::Warmup;
         }
@@ -45,21 +56,23 @@ struct ClockSync {
         // are CRC-checked, so a corrupt far-future timestamp is not a concern.
         TimeDiffMs diff = offsetDiff(rawDelta, offset);
         if (diff > kClockMaxDeviationMs) {
-            hardSet(rawDelta, localMs);
+            hardSet(rawDelta, nowMs);
             return Action::JumpAhead;
         }
         if (diff < -kClockMaxDeviationMs)
             return Action::IgnoreBehind;
 
-        rebaseSlew(localMs);
+        rebaseSlew(nowMs);
+        offset = offsetAdd(offset, rateSince(nowMs));
         offset = offsetAdd(offset, (TimeDiffMs)lroundf(kClockEmaAlpha * (float)diff));
+        disciplineRate(nowMs);
         return Action::Track;
     }
 
     // Feed a heartbeat by its arrival: `arrivalLocalUs` is the microsecond
     // timer millis() is derived from, read when the packet arrived.
-    Action updateFromArrival(TimeMs peerTimeMs, int64_t arrivalLocalUs) {
-        return update(peerTimeMs, localMsAtSend(arrivalLocalUs));
+    Action updateFromArrival(TimeMs peerTimeMs, int64_t arrivalLocalUs, TimeMs nowMs) {
+        return update(peerTimeMs, localMsAtSend(arrivalLocalUs), nowMs);
     }
 
     // millis() at the instant the sender stamped a packet that arrived at
@@ -71,6 +84,7 @@ struct ClockSync {
     // Offset actually applied at localMs: slewing from where it was at the last
     // update toward the target at kClockSlewRate ms per ms.
     TimeDiffMs displayedOffset(TimeMs localMs) const {
+        if (timeDiff(localMs, _slewFromMs) < 0) return _slewFromOffset;  // before the slew began
         TimeDiffMs gap     = offsetDiff(offset, _slewFromOffset);
         float      maxStep = kClockSlewRate * (float)(localMs - _slewFromMs);
         if (maxStep >= (float)std::abs(gap)) return offset;
@@ -85,20 +99,54 @@ struct ClockSync {
     bool isWarmedUp() const { return samples >= kClockWarmupSamples; }
 
 private:
-    void hardSet(TimeDiffMs newOffset, TimeMs localMs) {
+    void hardSet(TimeDiffMs newOffset, TimeMs nowMs) {
         offset          = newOffset;
         _slewFromOffset = newOffset;
-        _slewFromMs     = localMs;
+        _slewFromMs     = nowMs;
+        // A jump isn't drift: start the rate measurement over from here.
+        _rateAppliedMs  = nowMs;
+        _rateCarry      = 0.0f;
+        _rateWindowMs   = nowMs;
+        _rateWindowOffset = newOffset;
     }
 
     // Freeze the displayed offset as the new slew start before moving the target.
-    void rebaseSlew(TimeMs localMs) {
-        _slewFromOffset = displayedOffset(localMs);
-        _slewFromMs     = localMs;
+    void rebaseSlew(TimeMs nowMs) {
+        _slewFromOffset = displayedOffset(nowMs);
+        _slewFromMs     = nowMs;
     }
 
-    TimeDiffMs _slewFromOffset = 0;
-    TimeMs     _slewFromMs     = 0;
+    // Whole ms of rate correction accrued since it was last applied.
+    TimeDiffMs rateSince(TimeMs nowMs) {
+        float accrued = rateCorrection * (float)timeDiff(nowMs, _rateAppliedMs) + _rateCarry;
+        TimeDiffMs whole = (TimeDiffMs)accrued;
+        _rateCarry     = accrued - (float)whole;
+        _rateAppliedMs = nowMs;
+        return whole;
+    }
+
+    // Once per window: how fast has the network clock run against our crystal?
+    // Beyond crystal spread, move the correction part of the way to cancel it.
+    void disciplineRate(TimeMs nowMs) {
+        TimeDiffMs elapsed = timeDiff(nowMs, _rateWindowMs);
+        if (elapsed < (TimeDiffMs)kClockRateWindowMs) return;
+        float drift = (float)offsetDiff(offset, _rateWindowOffset) / (float)elapsed;
+        if (std::fabs(drift) > kClockRateDeadbandPpm * 1e-6f) {
+            const float maxCorrection = kClockRateMaxPpm * 1e-6f;
+            rateCorrection -= kClockRateGain * drift;
+            if (rateCorrection >  maxCorrection) rateCorrection =  maxCorrection;
+            if (rateCorrection < -maxCorrection) rateCorrection = -maxCorrection;
+        }
+        _rateWindowMs     = nowMs;
+        _rateWindowOffset = offset;
+    }
+
+    TimeDiffMs _slewFromOffset   = 0;
+    TimeMs     _slewFromMs       = 0;
+    TimeMs     _rateAppliedMs    = 0;
+    float      _rateCarry        = 0.0f;
+    TimeMs     _rateWindowMs     = 0;
+    TimeDiffMs _rateWindowOffset = 0;
 };
 
 } // namespace Scarfnet
