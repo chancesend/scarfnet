@@ -54,6 +54,9 @@ PARSERS: list[tuple[str, re.Pattern[str]]] = [
         ("rx", r"^\[MESH\]\[RX\] node=(?P<node>\d+) rssi=(?P<rssi>-?\d+) nf=(?P<nf>-?\d+) "
                r"ch=(?P<ch>\d+) net=(?P<net>\d+) ver=(?P<ver>\d+) pattern=(?P<pattern>\S+) "
                r"ci=(?P<ci>\d+) ti=(?P<ti>\d+)(?: beat=(?P<beat>\d+))?"),
+        ("tx", r"^\[MESH\]\[TX\] node=(?P<node>\d+) ver=(?P<ver>\d+) pattern=(?P<pattern>\S+) "
+               r"ci=(?P<ci>\d+) ti=(?P<ti>\d+) beat=(?P<beat>\d+) tap=(?P<tap>\d) "
+               r"peers=(?P<peers>\d+) heap=(?P<heap>\d+)"),
         ("join", r"^\[MESH\] node (?P<node>\d+) joined ver=(?P<ver>\d+) \(peers: (?P<peers>\d+)\)"),
         ("leave", r"^\[MESH\] node (?P<node>\d+) timed out \(peers: (?P<peers>\d+)\)"),
         ("drops", r"^\[MESH\] rx queue full — (?P<count>\d+)"),
@@ -218,6 +221,7 @@ def run_demo(hub: Hub) -> None:
     next_change = time.time() + 12
     next_mem = time.time() + 3
     next_tempo = time.time() + 8
+    next_tx = time.time() + 1
     gone: int | None = None
     while True:
         now = time.time() - start
@@ -266,6 +270,11 @@ def run_demo(hub: Hub) -> None:
                         state["ti"] += 1
                         state["beat"] = interval + random.randint(-8, 8)
                     emit(f"eDown (tap-tempo) interval={state['beat'] if active else 0}ms active={active} ti={state['ti']}")
+        if time.time() > next_tx:
+            next_tx = time.time() + 5
+            emit(f"[MESH][TX] node={self_id} ver=201 pattern={state['pattern']} ci={state['ci']} "
+                 f"ti={state['ti']} beat={state['beat']} tap={int(bool(state['beat']))} "
+                 f"peers={len(joined)} heap={random.randint(180000, 190000)}")
         if time.time() > next_mem:
             next_mem = time.time() + 60
             emit(f"[MEM] free: {random.randint(180000, 190000)}  min-free: 170000")

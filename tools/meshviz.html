@@ -103,7 +103,7 @@ button.theme { font: inherit; font-size: 12px; background: none; border: 1px sol
 <header>
   <h1>Scarf Mesh</h1>
   <span id="status"><span class="dot" id="statusdot"></span><span id="statustext">Connecting…</span></span>
-  <span class="stat">self <b class="mono" id="selfid">—</b></span>
+  <span class="stat">self <b class="mono" id="selfid">—</b> <span class="mono" id="selfver"></span></span>
   <span class="stat">pattern <b id="selfpattern">—</b></span>
   <span class="stat">ci <b class="mono" id="selfci">—</b></span>
   <span class="stat">tempo <b class="mono" id="selftempo">—</b> <span class="tapbadge" id="tapbadge" hidden>TAP</span></span>
@@ -170,7 +170,7 @@ const COLORS = ["#3a86ff", "#ff6b6b", "#2ec4b6", "#ffb703", "#9b5de5", "#f15bb5"
 const $ = id => document.getElementById(id);
 const short = n => (n >>> 0).toString(16).toUpperCase().padStart(8, "0").slice(-4);
 
-const state = { self: null, selfPattern: null, selfCi: null, tempoMs: null, tapMode: false, peers: new Map(), rxTimes: [], maxVer: 0 };
+const state = { self: null, selfVer: null, selfPattern: null, selfCi: null, tempoMs: null, tapMode: false, peers: new Map(), rxTimes: [], maxVer: 0 };
 const bpm = ms => ms ? (60000 / ms).toFixed(1) : "";
 let replaying = false;  // true while applying the backlog: skip animations
 
@@ -191,6 +191,12 @@ function handle(e) {
       $("statusdot").className = "dot " + (/^(Connected|Replaying|Demo)/.test(e.text) ? "live" : /Can't|Lost|No scarf/.test(e.text) ? "err" : "");
       break;
     case "self": state.self = e.node; break;
+    case "tx":
+      Object.assign(state, { self: e.node, selfVer: e.ver, selfPattern: e.pattern, selfCi: e.ci,
+                             tempoMs: e.beat, tapMode: !!e.tap });
+      state.maxVer = Math.max(state.maxVer, e.ver);
+      $("heap").textContent = Math.round(e.heap / 1024) + " KB";
+      break;
     case "boot":
       for (const p of state.peers.values()) p.gone = true;
       state.selfCi = null; state.tempoMs = 0; state.tapMode = false;
@@ -450,6 +456,7 @@ function renderHeader() {
   state.rxTimes = state.rxTimes.filter(t => now - t < 60);
   $("selfid").textContent = state.self != null ? short(state.self) : "—";
   $("selfid").title = state.self ?? "";
+  $("selfver").textContent = state.selfVer != null ? "v" + state.selfVer : "";
   $("selfpattern").textContent = state.selfPattern ?? "—";
   $("selfci").textContent = state.selfCi ?? "—";
   $("selftempo").textContent = state.tempoMs ? bpm(state.tempoMs) + " BPM" : state.tempoMs === 0 ? "off" : "—";
