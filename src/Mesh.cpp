@@ -46,11 +46,6 @@ void Mesh::begin() {
     WiFi.mode(WIFI_STA);
     WiFi.disconnect(false);
 
-    // Modem sleep only sleeps the radio when associated with an AP, which ESP-NOW
-    // isn't, so it saves nothing here; the docs say rx_ctrl->timestamp is only
-    // precise without it.
-    esp_wifi_set_ps(WIFI_PS_NONE);
-
     // Fix the channel so all scarves can hear each other.
     esp_wifi_set_channel(kEspNowChannel, WIFI_SECOND_CHAN_NONE);
 
@@ -89,6 +84,7 @@ void Mesh::update() {
 
     _tracker.checkTimeouts(millis(), kNodeTimeoutMs, [this](NodeId nodeId) {
         Scarfnet::log("[MESH] node %u timed out (peers: %u)", nodeId, (unsigned)_tracker.count());
+        _delayGate.forget(nodeId);
         if (_leftCb) _leftCb(nodeId);
     });
 }
@@ -105,12 +101,7 @@ void Mesh::update() {
         memcpy(slot.data, data, copyLen);
         slot.len = copyLen;
         slot.signal = {(int8_t)info->rx_ctrl->rssi, (int8_t)info->rx_ctrl->noise_floor,
-                       (uint8_t)info->rx_ctrl->channel,
-                       0, 0, 0};
-        const int64_t cbUs = esp_timer_get_time();
-        slot.signal.arrivalUs  = self->_rxHwClock.arrivalUs(cbUs, info->rx_ctrl->timestamp);
-        slot.signal.callbackUs = cbUs;
-        slot.signal.hwBaseUs   = self->_rxHwClock.baseUs();
+                       (uint8_t)info->rx_ctrl->channel, esp_timer_get_time()};
     });
 }
 
@@ -140,17 +131,15 @@ void Mesh::handleReceived(const uint8_t* mac, const uint8_t* data, int len, cons
 
     bool isNew = _tracker.saw(nodeId, now);
 
-    // DIAG: this packet's clock-sample error against our current estimate,
-    // with arrival from the radio timestamp vs from the callback time.
-    if (_clock.isWarmedUp()) {
-        auto err = [&](int64_t atUs) {
-            return (int)offsetDiff(timeDiff(pkt.currentTimeMs, ClockSync::localMsAtSend(atUs)), _clock.offset);
-        };
-        Scarfnet::log("[SYNC][DIAG] node=%u errHw=%d errCb=%d lat=%d base=%u", nodeId,
-                      err(signal.arrivalUs), err(signal.callbackUs),
-                      (int)(signal.callbackUs - signal.arrivalUs), (unsigned)signal.hwBaseUs);
-    }
-    updateClock(pkt.currentTimeMs, kClockUseRadioTimestamp ? signal.arrivalUs : signal.callbackUs);
+    // Skip samples delayed in transit (delay_gate.h). Warmup and clock-domain
+    // jumps (far out of range) always go through.
+    const TimeDiffMs err = _clock.sampleError(pkt.currentTimeMs, signal.arrivalUs);
+    const bool inRange   = _clock.isWarmedUp() && err <= kClockMaxDeviationMs && err >= -kClockMaxDeviationMs;
+    const bool delayed   = inRange && !_delayGate.accept(nodeId, err);
+    if (kLogClockSamples && _clock.isWarmedUp())
+        Scarfnet::log("[SYNC][ERR] node=%u err=%dms %s", nodeId, (int)err, delayed ? "skip" : "use");
+    if (!delayed)
+        updateClock(pkt.currentTimeMs, signal.arrivalUs);
 
     if (kVerboseLogging)
         Scarfnet::log("[MESH][RCV node %u] ver=%u pattern=%s ci=%u rnd=%u ti=%u beat=%u/%u peerTime=%u myTime=%u",

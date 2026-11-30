@@ -5,13 +5,13 @@
 #include "button_debouncer/test_button_debouncer.h"
 #include "press_timing/test_press_timing.h"
 #include "clock_sync/test_clock_sync.h"
+#include "delay_gate/test_delay_gate.h"
 #include "heartbeat_framer/test_heartbeat_framer.h"
 #include "node_tracker/test_node_tracker.h"
 #include "observable_button/test_ObservableButton.h"
 #include "ota/test_ota_ssid.h"
 #include "ota_auto/test_ota_auto.h"
 #include "rx_queue/test_rx_queue.h"
-#include "rx_hw_clock/test_rx_hw_clock.h"
 #include "patterns/test_patterns.h"
 #include "patterns/test_cylon.h"
 #include "sync/test_sync.h"
@@ -32,13 +32,13 @@ int main( int argc, char **argv) {
     button_debouncer_tests();
     press_timing_tests();
     clock_sync_tests();
+    delay_gate_tests();
     heartbeat_framer_tests();
     node_tracker_tests();
     observable_button_tests();
     ota_ssid_tests();
     ota_auto_tests();
     rx_queue_tests();
-    rx_hw_clock_tests();
     patterns_tests();
     cylon_tests();
     sync_tests();

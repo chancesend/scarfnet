@@ -16,7 +16,7 @@
 #include "heartbeat_framer.h"
 #include "node_tracker.h"
 #include "rx_queue.h"
-#include "rx_hw_clock.h"
+#include "delay_gate.h"
 #include "log.h"
 
 namespace Scarfnet {
@@ -73,9 +73,7 @@ private:
         int8_t  rssiDbm;
         int8_t  noiseFloorDbm;
         uint8_t channel;
-        int64_t arrivalUs;  // esp_timer time the radio received it (see rx_hw_clock.h)
-        int64_t callbackUs; // DIAG: esp_timer in the receive callback
-        uint32_t hwBaseUs;  // DIAG: RxHwClock's learned offset at this packet
+        int64_t arrivalUs;  // esp_timer_get_time() in the receive callback, before any queueing
     };
     // Processes one received packet on the loop task.
     void handleReceived(const uint8_t* mac, const uint8_t* data, int len, const RxSignal& signal);
@@ -88,7 +86,7 @@ private:
     ScarfNetId  _scarfNetId = kDefaultScarfNetId;
     ClockSync   _clock;
     NodeTracker _tracker;
-    RxHwClock   _rxHwClock;  // receive callback (WiFi task) only
+    DelayGate   _delayGate;
 
     ReceivedCb _receivedCb;
     NodeCb     _joinedCb;

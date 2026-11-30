@@ -104,31 +104,34 @@ const int      kClockWarmupSamples        = 3;
 // clock domain: jump to it if ahead, ignore it if behind (see clock_sync.h).
 const int32_t  kClockMaxDeviationMs       = 5000;
 
-// Time from a heartbeat being stamped to the radio receiving it. A timestamp
-// is this old on arrival; uncompensated, every received packet pulls the
-// network clock back by alpha × the delay and the fleet's shared clock runs
-// slow (measured: −0.157% with 6 scarves). Arrival is the radio's receive
-// timestamp (rx_hw_clock.h), so only the sending side counts: ~1.1 ms on air
-// for a heartbeat at 1 Mbps, plus however long the sender waits for a clear
-// channel, which varies with congestion — rate discipline in ClockSync
-// absorbs what this constant misses.
-const int64_t  kClockOneWayDelayUs        = 1100;
-// Samples per window when learning the radio timestamp's offset from
-// esp_timer (the minimum gap over the current and previous window).
-const uint32_t kRxHwClockWindowSamples    = 64;
+// Time from a heartbeat being stamped to our receive callback, which stamps
+// arrival. A timestamp is this old on arrival; uncompensated, every received
+// packet pulls the network clock back by alpha × the delay and the fleet's
+// shared clock runs slow (measured: −0.157% with 6 scarves). Measured at the
+// desk with 7 scarves: ~2.6 ms on average, but the delay gate keeps only the
+// least-delayed samples, which arrive ~0.8 ms sooner. Congestion adds to the
+// delay; the gate and rate discipline absorb it. (The radio's own receive
+// timestamp, rx_ctrl->timestamp, was tried and read up to 77 ms off.)
+const int64_t  kClockOneWayDelayUs        = 1800;
 
-// Clock sync switches. Rate discipline is off until the radio-timestamp bias is
-// understood (it saturated at the cap on v205); the clock uses the receive
-// callback's time for arrival meanwhile, which v204 showed behaves.
-const bool     kClockRateDiscipline       = false;
-const bool     kClockUseRadioTimestamp    = false;
+// Delay gate (delay_gate.h): a sample is used only if within this many ms of
+// the best of the sender's last kClockDelayGateHistory samples. Chosen from a
+// stress run: keeps ~80% of samples on a quiet channel and ~35% at 80% load,
+// cutting the congestion bias from −4.4 ms to −0.9 ms.
+const size_t   kClockDelayGateHistory     = 8;
+const int32_t  kClockDelayGateMs          = 2;
+
+// Rate discipline on/off (ClockSync::rateDiscipline defaults to this).
+const bool     kClockRateDiscipline       = true;
+// Log each heartbeat's clock-sample error ([SYNC][ERR]), for bench validation.
+const bool     kLogClockSamples           = true;
 
 // Rate discipline (clock_sync.h): over each window, measure how fast the
 // network clock runs against this scarf's crystal. Beyond the deadband — wider
 // than crystal spread (±20 ppm between scarves) — move the rate correction by
 // gain × the measured drift, up to the max.
 const uint32_t kClockRateWindowMs         = 120000;
-const float    kClockRateDeadbandPpm      = 50.0f;
+const float    kClockRateDeadbandPpm      = 150.0f;  // 2-min windows swing ±150 ppm on noise alone
 const float    kClockRateGain             = 0.5f;
 const float    kClockRateMaxPpm           = 5000.0f;
 

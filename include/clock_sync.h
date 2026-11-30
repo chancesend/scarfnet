@@ -76,6 +76,12 @@ struct ClockSync {
         return update(peerTimeMs, localMsAtSend(arrivalLocalUs), nowMs);
     }
 
+    // A heartbeat's error against our current estimate: positive means the
+    // sender reads ahead of us. What the delay gate (delay_gate.h) judges.
+    TimeDiffMs sampleError(TimeMs peerTimeMs, int64_t arrivalLocalUs) const {
+        return offsetDiff(timeDiff(peerTimeMs, localMsAtSend(arrivalLocalUs)), offset);
+    }
+
     // millis() at the instant the sender stamped a packet that arrived at
     // `arrivalLocalUs`, kClockOneWayDelayUs earlier.
     static TimeMs localMsAtSend(int64_t arrivalLocalUs) {
