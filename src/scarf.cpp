@@ -111,6 +111,10 @@ void Scarf::onReceived(const HeartbeatPacket& pkt)
     switch (r.decision) {
         case UpdateDecision::Ignore:
             break;
+        case UpdateDecision::FreshBoot:
+            Scarfnet::log("[SCARF][RCV] node %u just booted (no press seen yet) — it will adopt ours (ci=%u)",
+                          pkt.id, local.changeIndex);
+            break;
         case UpdateDecision::RejectDiffering:
             Scarfnet::log("[SCARF][RCV] STUCK? rejected differing pattern=%s from node %u — "
                           "incoming (ci=%u rnd=%u by=%u) not newer than local "
