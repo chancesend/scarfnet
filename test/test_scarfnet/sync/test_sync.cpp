@@ -281,6 +281,32 @@ void test_classify_older_index_different_pattern_rejected_differing()
                      == Scarfnet::UpdateDecision::RejectDiffering);
 }
 
+void test_classify_fresh_boot_sender_is_not_stuck()
+{
+    // A scarf just booted advertises the empty state; that's not a stuck scarf.
+    Scarfnet::SyncState local = {5, 0, 100, 0x2000};
+    TEST_ASSERT_TRUE(Scarfnet::classifyUpdate(packetWith(0, "pride"), local, "cylon")
+                     == Scarfnet::UpdateDecision::FreshBoot);
+}
+
+void test_classify_fresh_boot_when_both_fresh_is_ignored()
+{
+    // Two scarves fresh from boot on the same default pattern: nothing to report.
+    Scarfnet::SyncState local = {0, 0, 0, 0};
+    TEST_ASSERT_TRUE(Scarfnet::classifyUpdate(packetWith(0, "pride"), local, "pride")
+                     == Scarfnet::UpdateDecision::Ignore);
+}
+
+void test_classify_index_zero_after_a_press_is_still_differing()
+{
+    // Index 0 with a presser set is a real (if old) state, not a fresh boot.
+    Scarfnet::SyncState local = {5, 0, 100, 0x2000};
+    Scarfnet::HeartbeatPacket pkt = packetWith(0, "pride");
+    pkt.lastPressId = 7;
+    TEST_ASSERT_TRUE(Scarfnet::classifyUpdate(pkt, local, "cylon")
+                     == Scarfnet::UpdateDecision::RejectDiffering);
+}
+
 // ---------------------------------------------------------------------------
 // buildHeartbeat / setPatternName
 // ---------------------------------------------------------------------------
@@ -343,4 +369,7 @@ void sync_tests()
     RUN_TEST(test_sync_simultaneous_presses_converge_on_one_winner);
     RUN_TEST(test_classify_equal_index_winning_tiebreak_accepted);
     RUN_TEST(test_classify_same_pattern_different_randomizer_is_differing);
+    RUN_TEST(test_classify_fresh_boot_sender_is_not_stuck);
+    RUN_TEST(test_classify_fresh_boot_when_both_fresh_is_ignored);
+    RUN_TEST(test_classify_index_zero_after_a_press_is_still_differing);
 }

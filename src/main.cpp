@@ -6,6 +6,7 @@ Scarfnet::Scarf scarf;
 void setup()
 {
     Serial.begin(115200);
+    Scarfnet::logBegin();
     scarf.setup();
 }
 

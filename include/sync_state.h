@@ -54,6 +54,13 @@ inline bool isNewerState(const SyncState& incoming, const SyncState& local)
     return incoming.lastPressId > local.lastPressId;
 }
 
+// The state of a scarf that has never seen a press: fresh from boot, before it
+// hears the fleet.
+inline bool isFreshBootState(const SyncState& s)
+{
+    return s.changeIndex == 0 && s.lastPressId == 0 && s.randomizer == 0;
+}
+
 // The sync state a packet carries.
 inline SyncState syncStateOf(const HeartbeatPacket& pkt)
 {
@@ -63,6 +70,8 @@ inline SyncState syncStateOf(const HeartbeatPacket& pkt)
 enum class UpdateDecision : uint8_t {
     Accept,           // newer state: apply the pattern, then adoptSyncState()
     Ignore,           // not newer, same look: steady-state duplicate, silent
+    FreshBoot,        // not newer, and the sender has never seen a press: a scarf
+                      // just booted, which adopts our state on hearing it
     RejectDiffering,  // not newer, different pattern or variation: this scarf
                       // or the sender is out of step — the "stuck scarf" signature
 };
@@ -75,7 +84,11 @@ inline UpdateDecision classifyUpdate(const HeartbeatPacket& pkt, const SyncState
         return UpdateDecision::Accept;
     bool sameLook = strncmp(pkt.pattern, currentPattern, sizeof(pkt.pattern)) == 0 &&
                     pkt.globalRandomizer == local.randomizer;
-    return sameLook ? UpdateDecision::Ignore : UpdateDecision::RejectDiffering;
+    if (sameLook)
+        return UpdateDecision::Ignore;
+    if (isFreshBootState(syncStateOf(pkt)))
+        return UpdateDecision::FreshBoot;
+    return UpdateDecision::RejectDiffering;
 }
 
 // Call only after classifyUpdate() returned Accept and the pattern was applied.

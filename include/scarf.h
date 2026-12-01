@@ -3,6 +3,7 @@
 #include "defines.h"
 #include "sync_controller.h"
 #include "builtin_led.h"
+#include "loop_load.h"
 #include "Mesh.h"
 #include "ObservableButton.h"
 #include "OtaManager.h"
@@ -49,6 +50,7 @@ private:
     uint8_t showLEDs();
     // The built-in LED's indicator colour for this frame.
     CRGB builtInLedColor();
+    void writeBuiltinLed(CRGB color);
     void updateTime();
     void processEvent(const ObservableButton::Event& event);
 
@@ -59,12 +61,20 @@ private:
     void onNodeLeft(Mesh::NodeId nodeId);
     void onReceived(const HeartbeatPacket& pkt);
 
+    void logLoopLoad();
+
     Mesh::TimeMs _timeMsec                  {0};
+
+    TickType_t _lastFrameTick               {0};
+    LoopLoad   _loopLoad;
+    int64_t    _loopLoadSinceUs             {0};
+    uint32_t   _idleRunSinceUs              {0};
 
     ObservableButton _nextPatternButton;
 
     // Timed on local millis(), so a mesh clock jump can't cut it short.
     FlashBurst _unknownPatternAlarm {kUnknownPatternFlashCount, kUnknownPatternFlashHalfPeriodMs};
+    FlashBurst _patternPressFlash   {1, kPatternPressFlashMs};
 
     NodeFlashTable _nodeFlashes;
 
@@ -79,8 +89,10 @@ private:
 
     Leds _ledsReal;
     Leds _builtinLED;
-    // The built-in LED is sent on its own, outside the strip's frame (see loop).
     CLEDController* _builtinLedController {nullptr};
+    // Last colour sent to the built-in LED (see writeBuiltinLed).
+    CRGB _builtinLedColor;
+    bool _builtinLedWritten {false};
     CLEDController* _stripController      {nullptr};
 
     Scheduler _userScheduler;
