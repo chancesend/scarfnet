@@ -5,8 +5,9 @@
 //
 // Priority (highest first):
 //   1. Unknown-pattern alarm — rapid red flashes (FlashBurst)
-//   2. Tap-tempo mode        — dim green idle glow, bright green on each beat
-//   3. Sync blink            — brief flash on a shared mesh-time period;
+//   2. Local pattern change  — one brief white flash
+//   3. Tap-tempo mode        — dim green glow, brighter green flash on each beat
+//   4. Sync blink            — brief flash on a shared mesh-time period;
 //                              blue normally, red if a peer runs newer firmware
 
 #include "config.h"
@@ -49,6 +50,7 @@ private:
 struct IndicatorState {
     bool     alarmActive;       // FlashBurst::isActive()
     bool     alarmOn;           // FlashBurst::isOn()
+    bool     pressFlashOn;      // FlashBurst::isOn() for a local pattern change
     bool     tapTempoMode;
     bool     tempoActive;       // TapTempo::isActive()
     uint16_t beatIntervalMs;    // TapTempo::beatIntervalMs()
@@ -57,25 +59,32 @@ struct IndicatorState {
     bool     newerVersionSeen;
 };
 
-// Dim green while tap-tempo mode is on but between beat pulses.
-static const CRGB kTapModeIdleColor(0, 5, 0);
+static const CRGB kAlarmColor          (kIndicatorLevel, 0, 0);
+static const CRGB kSyncBlinkColor      (0, 0, kIndicatorLevel);
+static const CRGB kSyncBlinkNewerColor (kIndicatorLevel, 0, 0);  // a peer runs newer firmware
+static const CRGB kPressFlashColor     (kPatternPressFlashLevel, kPatternPressFlashLevel, kPatternPressFlashLevel);
+static const CRGB kTapBeatColor        (0, kTapBeatLevel, 0);
+static const CRGB kTapModeIdleColor    (0, kTapModeIdleLevel, 0);
 
 inline CRGB builtinLedColor(const IndicatorState& s)
 {
     if (s.alarmActive)
-        return s.alarmOn ? CRGB::Red : CRGB::Black;
+        return s.alarmOn ? kAlarmColor : CRGB::Black;
+
+    if (s.pressFlashOn)
+        return kPressFlashColor;
 
     if (s.tapTempoMode) {
         // Bright green pulse at the beat rate confirms tempo lock.
         if (s.tempoActive && s.beatIntervalMs > 0 &&
             (uint32_t)s.beatPhaseMs * 100 < (uint32_t)s.beatIntervalMs * kTapBeatPulseDutyPercent)
-            return CRGB::Green;
+            return kTapBeatColor;
         return kTapModeIdleColor;  // dim glow: tap-tempo mode is on
     }
 
     // Sync blink on a shared period so all scarves pulse together.
     if ((s.meshTimeMs % kSyncBlinkPeriodMs) * 100 < kSyncBlinkPeriodMs * kSyncBlinkDutyPercent)
-        return s.newerVersionSeen ? CRGB::Red : CRGB::Blue;
+        return s.newerVersionSeen ? kSyncBlinkNewerColor : kSyncBlinkColor;
     return CRGB::Black;
 }
 

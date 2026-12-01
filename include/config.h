@@ -4,9 +4,19 @@
 #include <cstddef>
 
 // ── Logging ──────────────────────────────────────────────────────────────────
-// Per-heartbeat send/receive/clock lines. Serial output blocks the loop once
-// the UART FIFO fills, so leave this off in the field.
+// Per-heartbeat send/receive/clock lines. Too many for the log buffer to keep
+// up with in a big fleet (lines get dropped), so leave this off in the field.
 const bool     kVerboseLogging            = false;
+// log() queues lines into a ring buffer; a low-priority task on the radio's
+// core writes them to Serial, so a full UART never stalls the loop. Lines that
+// don't fit are dropped and counted; longer lines are truncated.
+const size_t   kLogBufferBytes            = 8192;
+const size_t   kLogLineBytes              = 256;
+const uint32_t kLogTaskStackBytes         = 3072;
+const uint32_t kLogTaskPriority           = 1;
+const int      kLogTaskCore               = 0;
+// Longest wait for queued lines to reach Serial before a restart.
+const uint32_t kLogFlushTimeoutMs         = 500;
 
 // ── ObservableButton ─────────────────────────────────────────────────────────
 const uint32_t kButtonPollIntervalMs      = 50;
@@ -15,10 +25,16 @@ const uint32_t kLongPressMs               = 1000;
 const uint32_t kExtraLongPressMs          = 7000;
 
 // ── Scarf: LED output ────────────────────────────────────────────────────────
-// Strip refresh period. FastLED only dithers brightness when show() runs at
-// ≥ FL_DITHER_ENABLE_MIN_REFRESH_HZ, and dithering is what keeps slow, dim
-// fades smooth between 8-bit steps.
+// Strip refresh period, and the main loop's period: each pass renders a frame
+// and then blocks until the next, leaving the CPU idle. FastLED only dithers
+// brightness when show() runs at ≥ FL_DITHER_ENABLE_MIN_REFRESH_HZ, and
+// dithering is what keeps slow, dim fades smooth between 8-bit steps.
 const uint32_t kLedRefreshRateMs          = 5;
+// CPU clock in normal mode, set after setup() decides it isn't in OTA mode.
+// The loop's busy time is logged with [MEM]; a slower clock must still fit a
+// frame comfortably in kLedRefreshRateMs. The clock-sync delay
+// (kClockOneWayDelayUs) depends on it: recalibrate when changing it.
+const uint32_t kCpuFrequencyMhz           = 80;
 const uint32_t kPaletteBlendRateMs        = 30;
 const uint32_t kPaletteTransitionMs       = 2000;
 const uint32_t kPatternTransitionMs       = 500;
@@ -40,10 +56,14 @@ const uint32_t kPatternMaxCatchUpTicks    = 4;
 //     Real patterns average below the cap, so actual life is longer.
 const uint32_t kBoardPowerLimitMw         = 1500;
 // The built-in LED is sent on its own, outside FastLED's frame and power
-// limiter, at this brightness (see Scarf::loop).
-const uint8_t  kBuiltinLedBrightness      = 30;
-// Pause before restarting after the LED type changes, so the log line flushes.
-const uint32_t kLedTypeRestartDelayMs     = 1000;
+// limiter (see Scarf::loop). Its brightness per indicator (0–255, see
+// builtin_led.h):
+const uint8_t  kIndicatorLevel            = 30;   // sync blink, unknown-pattern alarm
+const uint8_t  kTapBeatLevel              = 120;  // tap-tempo beat flash
+const uint8_t  kTapModeIdleLevel          = 5;    // tap-tempo glow between beats
+const uint8_t  kPatternPressFlashLevel    = 12;   // white flash on a local pattern change
+// Length of that white flash.
+const uint32_t kPatternPressFlashMs       = 50;
 
 // ── Scarf: heartbeat ─────────────────────────────────────────────────────────
 const uint32_t kHeartbeatIntervalMs       = 5000;
@@ -130,9 +150,14 @@ const int32_t  kClockMaxDeviationMs       = 5000;
 // Time from a heartbeat being stamped to our receive callback, which stamps
 // arrival. A timestamp is this old on arrival; uncompensated, every received
 // packet pulls the network clock back by alpha × the delay and the fleet's
-// shared clock runs slow. Calibrated for the samples the delay gate keeps:
-// ~2.6 ms on average on a quiet channel, the least-delayed ones ~0.8 ms less.
-const int64_t  kClockOneWayDelayUs        = 1800;
+// shared clock runs slow. Calibrated for the samples the delay gate keeps,
+// and it grows as the CPU clock drops: at 240 MHz 1800 µs (~2.6 ms average on
+// a quiet channel, the least-delayed ~0.8 ms less); at 80 MHz ~200 µs more,
+// from the stress-run drift (−0.05 ms/s ≈ alpha × delay × accepted samples/s).
+const int64_t  kClockOneWayDelayUs        = 2000;
+const uint32_t kClockDelayCalibratedAtMhz = 80;
+static_assert(kCpuFrequencyMhz == kClockDelayCalibratedAtMhz,
+              "kClockOneWayDelayUs was calibrated at another CPU clock");
 
 // Delay gate (delay_gate.h): a sample is used only if within this many ms of
 // the best of the sender's last kClockDelayGateHistory samples. Chosen from a
@@ -186,8 +211,6 @@ const uint32_t kOtaInfoVerifiedStrobeHalfPeriodMs = 60;
 const uint32_t kOtaProgressPulseStartHalfPeriodMs = 1000;
 const uint32_t kOtaProgressPulseEndHalfPeriodMs   = 50;
 const uint32_t kOtaSuccessDisplayMs       = 2000;
-// Pause before an OTA restart, so the log line flushes.
-const uint32_t kOtaRestartFlushMs         = 100;
 
 // ── OTA: automatic update ────────────────────────────────────────────────────
 // Once a peer on newer firmware has been seen, scan the ESP-NOW channel in the

@@ -9,6 +9,7 @@
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <esp_timer.h>
+#include <esp_mac.h>
 #include <Arduino.h>
 #include <cstring>
 
@@ -37,7 +38,9 @@ void Mesh::begin() {
     gMeshInstance = this;
 
     uint8_t mac[6];
-    WiFi.macAddress(mac);
+    // From eFuse: valid before WiFi starts (WiFi.macAddress() writes nothing
+    // until the network interface exists).
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
     _nodeId = macToNodeId(mac);
     Scarfnet::log("[MESH] node ID %u  MAC %02X:%02X:%02X:%02X:%02X:%02X",
                   _nodeId, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
@@ -51,6 +54,7 @@ void Mesh::begin() {
 
     if (esp_now_init() != ESP_OK) {
         Scarfnet::log("[MESH] esp_now_init() FAILED — restarting");
+        logFlush(kLogFlushTimeoutMs);
         delay(kEspNowInitFailRestartMs);
         ESP.restart();
     }

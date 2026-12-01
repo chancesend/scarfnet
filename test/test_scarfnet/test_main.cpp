@@ -6,6 +6,7 @@
 #include "press_timing/test_press_timing.h"
 #include "clock_sync/test_clock_sync.h"
 #include "delay_gate/test_delay_gate.h"
+#include "loop_load/test_loop_load.h"
 #include "heartbeat_framer/test_heartbeat_framer.h"
 #include "node_tracker/test_node_tracker.h"
 #include "observable_button/test_ObservableButton.h"
@@ -35,6 +36,7 @@ int main( int argc, char **argv) {
     press_timing_tests();
     clock_sync_tests();
     delay_gate_tests();
+    loop_load_tests();
     heartbeat_framer_tests();
     node_tracker_tests();
     observable_button_tests();

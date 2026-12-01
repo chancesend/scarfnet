@@ -127,6 +127,7 @@ void OtaManager::loop()
     // stays a server.
     if (_autoMode && _mode == Mode::eReceiver && now - _autoStartMs >= kOtaAutoTimeoutMs) {
         Scarfnet::log("[OTA] Auto-update timed out — restarting to normal mode");
+        logFlush(kLogFlushTimeoutMs);
         ESP.restart();
     }
 
@@ -533,6 +534,7 @@ bool OtaManager::downloadAndFlash(const String& base, size_t firmwareSize, const
     gAutoOta.failedAttempts = 0;
     _ledSetter(CRGB(0, 255, 0));
     delay(kOtaSuccessDisplayMs);
+    logFlush(kLogFlushTimeoutMs);
     ESP.restart();
     return true; // unreachable
 }
@@ -569,7 +571,7 @@ void OtaManager::autoUpdateTick(bool newerPeerSeen)
                           best, kScarfVersion);
             gAutoOta.requested = 1;
             if (gAutoOta.failedAttempts < UINT32_MAX) ++gAutoOta.failedAttempts;  // cleared on success
-            delay(kOtaRestartFlushMs);
+            logFlush(kLogFlushTimeoutMs);
             ESP.restart();
         }
         return;

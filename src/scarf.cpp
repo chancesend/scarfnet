@@ -17,17 +17,20 @@ namespace Scarfnet
 // updates. Renaming the key or namespace silently resets every scarf's LED type.
 static const char* const kLedTypeString = "ledType";
 
+// Run time of the idle task on the calling core, in µs (FreeRTOS run-time
+// stats count on esp_timer). Wraps every ~71 min; differences stay valid.
+static uint32_t idleRunTimeUs()
+{
+    return (uint32_t)ulTaskGetIdleRunTimeCounterForCore(xPortGetCoreID());
+}
+
 Scarf::Scarf() :
     _patternManager(std::make_shared<Scarfnet::PatternManager>()),
     _nextPatternButton(&_userScheduler, kButtonPin),
     _taskSendMessage(kHeartbeatIntervalMs, TASK_FOREVER,
         [this]() { sendMessage(); }),
     _taskLogMemory(kMemLogIntervalMs, TASK_FOREVER,
-        [this]()
-        {
-            Scarfnet::log("[MEM] free: %u  min-free: %u",
-                ESP.getFreeHeap(), ESP.getMinFreeHeap());
-        }),
+        [this]() { logLoopLoad(); }),
     _taskBurstSync(kBurstSyncIntervalMs, TASK_ONCE,
         [this]() { sendMessage(); }),
     _taskRebroadcast(0, TASK_ONCE,
@@ -139,14 +142,14 @@ void Scarf::setup()
 
     _builtinLED.resize(kNumBuiltinLeds);
     _builtinLedController = &FastLED.addLeds<M5_INTERNAL_TYPE, kBuiltinLedPin>(_builtinLED.data(), _builtinLED.size());
+    _builtinLedController->setEnabled(false);  // sent only by writeBuiltinLed
 
-    _otaManager = make_unique<OtaManager>(kButtonPin, [this](CRGB color)
-    {
-        for (auto& led : _builtinLED) { led = color; }
-        FastLED.show();
-    });
+    _otaManager = make_unique<OtaManager>(kButtonPin, [this](CRGB color) { writeBuiltinLed(color); });
     if (_otaManager->checkBootTrigger())
         return;
+
+    setCpuFrequencyMhz(kCpuFrequencyMhz);
+    Scarfnet::log("CPU %u MHz", (unsigned)getCpuFrequencyMhz());
 
     _preferences.begin("scarfNet", false);
     bool isLedTypeSet = _preferences.isKey(kLedTypeString);
@@ -185,8 +188,11 @@ void Scarf::setup()
     }
 
     FastLED.setMaxPowerInMilliWatts(kBoardPowerLimitMw);
-    // From here on the built-in LED is sent separately (see loop), so its
-    // indicator never takes power budget from the strip.
+    // Send both LEDs in one frame, once, so FastLED's RMT driver creates a
+    // channel for each pin. Otherwise the two sends share one channel, and
+    // the driver deletes and rebuilds it on every switch between pins.
+    _builtinLedController->setEnabled(true);
+    FastLED.show();
     _builtinLedController->setEnabled(false);
 
     _userScheduler.addTask(_taskSendMessage);
@@ -201,6 +207,8 @@ void Scarf::setup()
     // FastLED's generator starts identically on every board; seed it now that
     // the radio is on and esp_random() draws real entropy.
     random16_set_seed((uint16_t)esp_random());
+    _loopLoadSinceUs = esp_timer_get_time();
+    _idleRunSinceUs  = idleRunTimeUs();
     Scarfnet::log("Scarf::setup() done");
 }
 
@@ -209,6 +217,7 @@ void Scarf::setup()
 Rnd Scarf::recordLocalPress()
 {
     Rnd randomizer = (Rnd)esp_random();
+    _patternPressFlash.trigger(millis());
     _sync.localPress(_mesh->timeMs(), _mesh->nodeId(), randomizer);
     Scarfnet::log("[SCARF] local press → randomizer=%u ci=%u", randomizer, _sync.state().changeIndex);
     return randomizer;
@@ -257,7 +266,7 @@ void Scarf::processEvent(const ObservableButton::Event& event)
             ledType = (ledType + 1) % kLedType_Count;
             _preferences.putInt(kLedTypeString, ledType);
             Scarfnet::log("eExtraLongPress — LED type → %i, restarting", ledType);
-            delay(kLedTypeRestartDelayMs);
+            logFlush(kLogFlushTimeoutMs);
             ESP.restart();
             break;
         }
@@ -266,12 +275,13 @@ void Scarf::processEvent(const ObservableButton::Event& event)
 
 void Scarf::loop()
 {
+    const int64_t passStartUs = esp_timer_get_time();
+
     _userScheduler.execute();
     _mesh->update();
     updateTime();
     _otaManager->autoUpdateTick(_sync.newerVersionSeen());
 
-    EVERY_N_MILLISECONDS(kLedRefreshRateMs)
     {
         const uint8_t stripBrightness = showLEDs();
         // FastLED switches dithering off whenever its measured frame rate is
@@ -279,26 +289,65 @@ void Scarf::loop()
         // switches it back on; turn it back on once we're refreshing fast enough.
         if (FastLED.getFPS() >= FL_DITHER_ENABLE_MIN_REFRESH_HZ && _stripController->getDither() != BINARY_DITHER)
             _stripController->setDither(BINARY_DITHER);
-        // FastLED's power limiter totals every controller, so a lit built-in LED
-        // would dim the strip. Keep it black (dark current only) and disabled
-        // (not sent) through the strip's frame, then send it on its own.
-        for (auto& led : _builtinLED) led = CRGB::Black;
+        writeBuiltinLed(builtInLedColor());
         FastLED.show(stripBrightness);  // power limiter and dithering apply on top
-        const CRGB indicator = builtInLedColor();
-        for (auto& led : _builtinLED) led = indicator;
-        _builtinLedController->setEnabled(true);
-        _builtinLedController->showLeds(kBuiltinLedBrightness);
-        _builtinLedController->setEnabled(false);
     }
     EVERY_N_MILLISECONDS(kPaletteBlendRateMs)
     {
         _patternManager->blendPalette(_timeMsec);
     }
+
+    // Block until the next frame: the CPU idles instead of spinning, and every
+    // pass is one frame. Packets keep their arrival time (stamped in the
+    // receive callback) while they wait in the rx queue.
+    const uint32_t busyUs = (uint32_t)(esp_timer_get_time() - passStartUs);
+    if (_lastFrameTick == 0) _lastFrameTick = xTaskGetTickCount();
+    const bool onTime = xTaskDelayUntil(&_lastFrameTick, pdMS_TO_TICKS(kLedRefreshRateMs)) == pdTRUE;
+    // After a stall, restart the schedule from now rather than running frames
+    // back to back to catch up.
+    if (!onTime) _lastFrameTick = xTaskGetTickCount();
+    _loopLoad.record(busyUs, !onTime);
+}
+
+void Scarf::logLoopLoad()
+{
+    const int64_t nowUs = esp_timer_get_time();
+    const uint64_t elapsedUs = (uint64_t)(nowUs - _loopLoadSinceUs);
+    // The loop's core is busy whenever its idle task isn't running. A pass's
+    // wall time also counts time blocked waiting on LED sends, so it overstates.
+    const uint32_t idleRunUs = idleRunTimeUs();
+    const uint32_t cpuPermille = cpuLoadPermille(idleRunUs - _idleRunSinceUs, elapsedUs);
+    _idleRunSinceUs = idleRunUs;
+    Scarfnet::log("[MEM] free: %u  min-free: %u  loop: cpu=%u.%u%% pass avg=%uus max=%uus overruns=%u clock=%uMHz",
+                  ESP.getFreeHeap(), ESP.getMinFreeHeap(),
+                  cpuPermille / 10, cpuPermille % 10,
+                  _loopLoad.avgBusyUs(), _loopLoad.maxBusyUs, _loopLoad.overruns,
+                  (unsigned)getCpuFrequencyMhz());
+    _loopLoad.reset();
+    _loopLoadSinceUs = nowUs;
 }
 
 void Scarf::updateTime()
 {
     _timeMsec = _mesh->timeMs();
+}
+
+// The built-in LED is sent on its own and only when its colour changes (a few
+// times per sync blink): every send occupies FastLED's RMT output and slows
+// the strip's next show(). It's kept disabled and black otherwise, so FastLED's
+// power limiter counts only its dark current — a lit indicator would dim the
+// strip. (A second RMT driver, e.g. the core's rgbLedWrite(), slows the strip
+// even more, idle or not.)
+void Scarf::writeBuiltinLed(CRGB color)
+{
+    if (_builtinLedWritten && color == _builtinLedColor) return;
+    for (auto& led : _builtinLED) led = color;
+    _builtinLedController->setEnabled(true);
+    _builtinLedController->showLeds(255);  // levels are set per indicator
+    _builtinLedController->setEnabled(false);
+    for (auto& led : _builtinLED) led = CRGB::Black;
+    _builtinLedColor   = color;
+    _builtinLedWritten = true;
 }
 
 CRGB Scarf::builtInLedColor()
@@ -308,6 +357,7 @@ CRGB Scarf::builtInLedColor()
     IndicatorState state {
         .alarmActive      = _unknownPatternAlarm.isActive(now),
         .alarmOn          = _unknownPatternAlarm.isOn(now),
+        .pressFlashOn     = _patternPressFlash.isOn(now),
         .tapTempoMode     = tempo.tapMode,
         .tempoActive      = tempo.tempo.isActive(),
         .beatIntervalMs   = tempo.tempo.beatIntervalMs(),

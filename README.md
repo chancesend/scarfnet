@@ -140,7 +140,7 @@ Tests live in `test/test_scarfnet/`, one subdirectory per component. `test_main.
 
 ## Monitoring
 
-Serial runs at 115200 baud. Serial output blocks the loop once the UART buffer fills, so the detailed per-heartbeat lines (`[SND]`, `[MESH][RCV ...]`, `[SYNC] offset=`) are off by default; set `kVerboseLogging` in `config.h` to see them. Always logged: one compact `[MESH][TX]` line per sent heartbeat (this scarf's own version, pattern, change and tempo index, beat interval, tap mode, peer count, free heap, network time and rate correction), one compact `[MESH][RX]` line per received heartbeat (sender, RSSI, noise floor, channel, network ID, version, pattern, change and tempo index, beat interval — a few lines per second even with 16 scarves), joins and leaves, pattern accepts, `STUCK?` rejections, unknown patterns, clock jumps, rx-queue drops and OTA activity.
+Serial runs at 115200 baud. `log()` queues lines for a background task, so logging never blocks the loop; lines are dropped (and counted in a `[LOG]` line) if the buffer fills. The detailed per-heartbeat lines (`[SND]`, `[MESH][RCV ...]`, `[SYNC] offset=`) are off by default; set `kVerboseLogging` in `config.h` to see them. Always logged: one compact `[MESH][TX]` line per sent heartbeat (this scarf's own version, pattern, change and tempo index, beat interval, tap mode, peer count, free heap, network time and rate correction), one compact `[MESH][RX]` line per received heartbeat (sender, RSSI, noise floor, channel, network ID, version, pattern, change and tempo index, beat interval — a few lines per second even with 16 scarves), joins and leaves, pattern accepts, `STUCK?` rejections, unknown patterns, clock jumps, rx-queue drops, OTA activity, and once a minute a `[MEM]` line (free heap, and the main loop's CPU load, pass time and missed frames at the current CPU clock).
 
 To see which firmware the whole fleet runs, reboot a USB-connected scarf and read the join lines: each peer logs `[MESH] node <id> joined ver=<version>` as it is first heard.
 
@@ -217,6 +217,7 @@ Peer-to-peer firmware updates over a temporary WiFi AP. In OTA mode the mesh is 
 | Brief red blink instead of blue | A peer runs newer firmware |
 | Rapid red flashes | A peer named a pattern this firmware doesn't have |
 | Dim green, bright green on the beat | Tap-tempo mode |
+| Brief dim white flash | This scarf's button changed the pattern |
 
 ### Button Behaviors
 
